@@ -28,11 +28,14 @@ from .scheduler.jobs import start_scheduler, stop_scheduler
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    start_scheduler()
+    import os
+    if os.getenv("VERCEL") != "1":
+        start_scheduler()
     try:
         yield
     finally:
-        stop_scheduler()
+        if os.getenv("VERCEL") != "1":
+            stop_scheduler()
 
 
 app = FastAPI(

@@ -32,9 +32,14 @@ class Settings:
     REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 
     CORS_ORIGINS: list[str] = _parse_origins(os.getenv("CORS_ORIGINS"))
-    COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+    COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "true" if os.getenv("VERCEL") == "1" else "false").lower() == "true"
 
-    REPORTS_DIR: Path = Path(os.getenv("REPORTS_DIR", str(Path(__file__).resolve().parents[2] / "generated_reports")))
+    REPORTS_DIR: Path = Path(
+        os.getenv(
+            "REPORTS_DIR",
+            "/tmp/generated_reports" if os.getenv("VERCEL") == "1" else str(Path(__file__).resolve().parents[2] / "generated_reports"),
+        )
+    )
     DEFAULT_TIMEZONE: str = os.getenv("DEFAULT_TIMEZONE", "Asia/Kolkata")
     DEMO_MODE: bool = os.getenv("DEMO_MODE", "true").lower() == "true"
 
