@@ -1,0 +1,274 @@
+"""Comprehensive enterprise test suite for Akshara Work Intelligence."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.core.database import Base, get_db
+from app.main import app
+from app.productivity.engine import classify_intervals
+from app.seed import seed
+from app.security.rate_limit import login_rate_limiter
+
+
+@pytest.fixture(scope="module")
+def client(tmp_path_factory):
+    db_file = tmp_path_factory.mktemp("db") / "enterprise_test.db"
+    test_engine = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(test_engine)
+
+    # Seed into test_engine
+    import app.seed as seed_mod
+    orig_engine = seed_mod.engine
+    seed_mod.engine = test_engine
+    try:
+        seed()
+    finally:
+        seed_mod.engine = orig_engine
+
+    def _override_db():
+        with Session(test_engine) as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+
+
+def _login(client: TestClient, email: str, password: str = "DemoOnly!2026") -> dict:
+    login_rate_limiter.reset()
+    r = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _hdr(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_auth_refresh_logout_and_rbac(client: TestClient):
+    bad = client.post("/api/v1/auth/login", json={"email": "employee@akshara.example", "password": "wrong"})
+    assert bad.status_code == 401
+
+    emp_login = _login(client, "employee@akshara.example")
+    tok = emp_login["access_token"]
+    ref = emp_login["refresh_token"]
+
+    # Employee isolation
+    emps = client.get("/api/v1/employees", headers=_hdr(tok)).json()
+    assert len(emps) == 1
+    assert emps[0]["email"] == "employee@akshara.example"
+
+    # Refresh rotation
+    r2 = client.post("/api/v1/auth/refresh", json={"refresh_token": ref})
+    assert r2.status_code == 200
+    new_tok = r2.json()["access_token"]
+    # Old refresh token cannot be reused (clear cookie jar to test old token explicitly)
+    client.cookies.clear()
+    r3 = client.post("/api/v1/auth/refresh", json={"refresh_token": ref})
+    assert r3.status_code == 401
+
+    # Logout revokes tokens
+    lo = client.post("/api/v1/auth/logout", headers=_hdr(new_tok))
+    assert lo.status_code == 200
+
+
+def test_interval_overlap_and_overnight_classification():
+    base = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+    # 2h session, 1h client meeting + 1h business_app overlapping same hour, 30m break overlapping
+    intervals = [
+        (base, base + timedelta(hours=2), "unverified", "session"),
+        (base, base + timedelta(hours=1), "client", "call"),
+        (base, base + timedelta(hours=1), "business_app", "crm"),
+        (base + timedelta(minutes=30), base + timedelta(minutes=60), "break", "lunch"),
+    ]
+    totals, _ = classify_intervals(intervals)
+    # Break wins 30m, client wins remaining 30m (no double count with business_app), unverified 60m
+    assert totals["break"] == 1800
+    assert totals["client"] == 1800
+    assert totals["business_app"] == 0
+    assert totals["unverified"] == 3600
+    assert sum(totals.values()) == 7200
+
+
+def test_scoring_policy_validation(client: TestClient):
+    admin = _login(client, "admin@akshara.example")["access_token"]
+    bad = client.post(
+        "/api/v1/productivity/policies",
+        headers=_hdr(admin),
+        json={
+            "role_category": "Development",
+            "task_weight": 50,
+            "quality_weight": 50,
+            "erp_crm_weight": 10,
+            "client_weight": 0,
+            "compliance_weight": 0,
+            "activity_weight": 0,
+        },
+    )
+    assert bad.status_code == 422
+
+    ok = client.post(
+        "/api/v1/productivity/policies",
+        headers=_hdr(admin),
+        json={
+            "role_category": "Development",
+            "task_weight": 35,
+            "quality_weight": 25,
+            "erp_crm_weight": 10,
+            "client_weight": 10,
+            "compliance_weight": 10,
+            "activity_weight": 10,
+        },
+    )
+    assert ok.status_code == 200
+
+
+def test_full_end_to_end_acceptance_scenario(client: TestClient):
+    admin_tok = _login(client, "admin@akshara.example")["access_token"]
+    mgr_tok = _login(client, "manager@akshara.example")["access_token"]
+    mgmt_tok = _login(client, "management@akshara.example")["access_token"]
+
+    # 1. Admin finds manager ID & creates a new employee
+    mgr_me = client.get("/api/v1/me", headers=_hdr(mgr_tok)).json()
+    create_res = client.post(
+        "/api/v1/employees",
+        headers=_hdr(admin_tok),
+        json={
+            "name": "Aarav Acceptance",
+            "email": "aarav.accept@akshara.example",
+            "password": "DemoOnly!2026",
+            "department": "Development",
+            "designation": "Senior Engineer",
+            "role": "EMPLOYEE",
+            "manager_id": mgr_me["id"],
+        },
+    )
+    assert create_res.status_code == 201, create_res.text
+    emp_id = create_res.json()["id"]
+
+    # 2. Manager assigns a task
+    today = datetime.now(timezone.utc).date().isoformat()
+    task_res = client.post(
+        "/api/v1/tasks",
+        headers=_hdr(mgr_tok),
+        json={
+            "employee_id": emp_id,
+            "title": "Deliver API Integration",
+            "priority": "High",
+            "due_date": today,
+            "estimated_hours": 4.0,
+            "subtasks": ["Implement", "Test"],
+        },
+    )
+    assert task_res.status_code == 201, task_res.text
+    task_id = task_res.json()["id"]
+
+    # 3. Employee signs in, views privacy notice, starts work session
+    emp_tok = _login(client, "aarav.accept@akshara.example")["access_token"]
+    notice = client.get("/api/v1/privacy/notice", headers=_hdr(emp_tok))
+    assert notice.status_code == 200
+    assert client.post("/api/v1/sessions/start", headers=_hdr(emp_tok)).status_code == 200
+
+    # 4. Activity batch sync with duplicate prevention
+    now_dt = datetime.now(timezone.utc)
+    batch_payload = {
+        "device_uid": "win-dev-001",
+        "events": [
+            {
+                "event_uid": "evt-unique-001",
+                "event_type": "heartbeat",
+                "start_time": (now_dt - timedelta(minutes=10)).isoformat(),
+                "end_time": now_dt.isoformat(),
+                "active_seconds": 540,
+                "idle_seconds": 60,
+                "interaction_count": 120,
+                "app_name": "VS Code",
+                "app_category": "business_app",
+                "domain": "github.com",
+                "website_category": "Development tools",
+            }
+        ],
+    }
+    b1 = client.post("/api/v1/activity/batch", headers=_hdr(emp_tok), json=batch_payload)
+    assert b1.status_code == 200
+    assert b1.json()["accepted"] == 1
+    b2 = client.post("/api/v1/activity/batch", headers=_hdr(emp_tok), json=batch_payload)
+    assert b2.json()["duplicates"] == 1
+
+    # 5. Employee uses dummy business portal
+    p_res = client.post(
+        "/api/v1/portals/ERP/records",
+        headers=_hdr(emp_tok),
+        json={"action": "Completed transaction", "reference": "ERP-9901", "title": "Invoice reconciliation", "duration_minutes": 30},
+    )
+    assert p_res.status_code == 201
+
+    # 6. Employee updates task, takes break, resumes, submits deliverable
+    assert client.patch("/api/v1/tasks/" + str(task_id), headers=_hdr(emp_tok), json={"progress": 100, "deliverable": "PR #42 merged"}).status_code == 200
+    assert client.post("/api/v1/sessions/break", headers=_hdr(emp_tok)).status_code == 200
+    assert client.post("/api/v1/sessions/resume", headers=_hdr(emp_tok)).status_code == 200
+
+    # 7. Manager reviews & approves task
+    rev = client.post(
+        f"/api/v1/tasks/{task_id}/review",
+        headers=_hdr(mgr_tok),
+        json={"approved": True, "quality_rating": 92, "remarks": "Clean implementation"},
+    )
+    assert rev.status_code == 200
+    assert rev.json()["status"] == "COMPLETED"
+
+    # 8. Employee submits correction request & manager approves
+    corr = client.post(
+        "/api/v1/approvals",
+        headers=_hdr(emp_tok),
+        json={
+            "request_type": "Productive-time correction",
+            "target_date": today,
+            "start_time": (now_dt - timedelta(minutes=15)).isoformat(),
+            "end_time": now_dt.isoformat(),
+            "requested_category": "task",
+            "explanation": "Completed architecture spec",
+        },
+    )
+    assert corr.status_code == 201
+    req_id = corr.json()["id"]
+    dec = client.post(
+        f"/api/v1/approvals/{req_id}/decision",
+        headers=_hdr(mgr_tok),
+        json={"approved": True, "remarks": "Verified against PR #42"},
+    )
+    assert dec.status_code == 200
+    assert dec.json()["status"] == "APPROVED"
+
+    # 9. Admin triggers daily closeout & report generation
+    trig = client.post("/api/v1/reports/trigger-daily", headers=_hdr(admin_tok), json={"report_date": today, "force_close_sessions": True})
+    assert trig.status_code == 200
+    assert trig.json()["status"] == "COMPLETED"
+
+    # 10. Employee receives notification & downloads individual PDF
+    notifs = client.get("/api/v1/notifications", headers=_hdr(emp_tok)).json()
+    assert any("Daily Performance Report" in n["title"] for n in notifs)
+    ind_pdf = client.get(f"/api/v1/reports/daily/{emp_id}?day={today}", headers=_hdr(emp_tok))
+    assert ind_pdf.status_code == 200
+    assert ind_pdf.content.startswith(b"%PDF")
+
+    # 11. Management downloads consolidated PDF & XLSX and views audit log
+    cons_pdf = client.get(f"/api/v1/reports/pdf?day={today}", headers=_hdr(mgmt_tok))
+    assert cons_pdf.status_code == 200
+    assert cons_pdf.content.startswith(b"%PDF")
+
+    cons_xlsx = client.get(f"/api/v1/reports/xlsx?day={today}", headers=_hdr(mgmt_tok))
+    assert cons_xlsx.status_code == 200
+    assert cons_xlsx.content.startswith(b"PK")
+
+    audit = client.get("/api/v1/audit", headers=_hdr(admin_tok))
+    assert audit.status_code == 200
+    assert len(audit.json()) > 0

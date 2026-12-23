@@ -1,0 +1,373 @@
+"""Desktop device registration, activity batch sync, app/website usage, and privacy notices."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ...core.database import get_db, now_iso
+from ...models.entities import (
+    ActivityEvent,
+    ApplicationUsage,
+    AuthorizationRecord,
+    DesktopDevice,
+    Employee,
+    PrivacyNotice,
+    WebsiteCategoryEvent,
+    WorkSession,
+)
+from ...security.audit import record_audit
+from ...security.rbac import get_current_user, visible_employee_ids
+
+router = APIRouter(tags=["Activity & Privacy"])
+
+WEBSITE_CATEGORIES = [
+    "Business applications",
+    "Research and learning",
+    "Recruitment",
+    "Client communication",
+    "Development tools",
+    "Personal",
+    "Unclassified",
+]
+
+
+class DeviceRegisterIn(BaseModel):
+    device_uid: str = Field(min_length=3, max_length=120)
+    hostname: str = ""
+    os_name: str = "Windows"
+    os_version: str = ""
+    agent_version: str = "1.0.0"
+
+
+class HeartbeatIn(BaseModel):
+    device_uid: str
+    connectivity_status: str = "ONLINE"
+    monitoring_authorized: bool = False
+
+
+class ActivityBatchItem(BaseModel):
+    event_uid: str = Field(min_length=3, max_length=120)
+    event_type: str = "heartbeat"
+    start_time: datetime
+    end_time: datetime
+    active_seconds: int = Field(default=0, ge=0, le=86400)
+    idle_seconds: int = Field(default=0, ge=0, le=86400)
+    interaction_count: int = Field(default=0, ge=0, le=100000)
+    is_offline_synced: bool = False
+    is_simulated: bool = True
+    app_name: str | None = None
+    app_category: str = "business_app"
+    domain: str | None = None
+    website_category: str = "Unclassified"
+
+
+class ActivityBatchIn(BaseModel):
+    device_uid: str | None = None
+    events: list[ActivityBatchItem]
+
+
+class ConsentIn(BaseModel):
+    feature_name: str
+    authorized: bool
+    notice_version: str = "1.0"
+
+
+@router.get("/devices")
+def list_devices(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = visible_employee_ids(db, user)
+    rows = db.scalars(select(DesktopDevice).where(DesktopDevice.employee_id.in_(ids)).order_by(DesktopDevice.id.desc()))
+    return [
+        {
+            "id": d.id,
+            "employee_id": d.employee_id,
+            "device_uid": d.device_uid,
+            "hostname": d.hostname,
+            "os_name": d.os_name,
+            "agent_version": d.agent_version,
+            "last_heartbeat": d.last_heartbeat,
+            "connectivity_status": d.connectivity_status,
+            "monitoring_authorized": d.monitoring_authorized,
+        }
+        for d in rows
+    ]
+
+
+@router.post("/devices/register")
+def register_device(payload: DeviceRegisterIn, user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ts = now_iso()
+    dev = db.scalar(select(DesktopDevice).where(DesktopDevice.device_uid == payload.device_uid))
+    if dev:
+        dev.employee_id = user.id
+        dev.hostname = payload.hostname
+        dev.os_name = payload.os_name
+        dev.os_version = payload.os_version
+        dev.agent_version = payload.agent_version
+        dev.last_heartbeat = ts
+        dev.connectivity_status = "ONLINE"
+    else:
+        dev = DesktopDevice(
+            employee_id=user.id,
+            device_uid=payload.device_uid,
+            hostname=payload.hostname,
+            os_name=payload.os_name,
+            os_version=payload.os_version,
+            agent_version=payload.agent_version,
+            last_heartbeat=ts,
+            connectivity_status="ONLINE",
+            monitoring_authorized=False,
+            created_at=ts,
+        )
+        db.add(dev)
+        db.flush()
+    db.commit()
+    return {"id": dev.id, "device_uid": dev.device_uid, "status": "registered"}
+
+
+@router.post("/devices/heartbeat")
+def device_heartbeat(payload: HeartbeatIn, user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    dev = db.scalar(select(DesktopDevice).where(DesktopDevice.device_uid == payload.device_uid, DesktopDevice.employee_id == user.id))
+    if not dev:
+        raise HTTPException(status_code=404, detail="Device not registered")
+    dev.last_heartbeat = now_iso()
+    dev.connectivity_status = payload.connectivity_status
+    dev.monitoring_authorized = payload.monitoring_authorized
+    db.commit()
+    return {"status": "ok", "last_heartbeat": dev.last_heartbeat}
+
+
+@router.post("/activity/batch")
+def ingest_activity_batch(payload: ActivityBatchIn, user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role not in ("EMPLOYEE", "MANAGER"):
+        raise HTTPException(status_code=403, detail="Activity collection is only for employees/managers")
+
+    dev = db.scalar(select(DesktopDevice).where(DesktopDevice.device_uid == payload.device_uid)) if payload.device_uid else None
+    sessions = list(db.scalars(select(WorkSession).where(WorkSession.employee_id == user.id)))
+    accepted = 0
+    duplicates = 0
+    rejected_outside_session = 0
+    ts = now_iso()
+
+    for item in payload.events:
+        if db.scalar(select(ActivityEvent).where(ActivityEvent.event_uid == item.event_uid)):
+            duplicates += 1
+            continue
+
+        s_utc = item.start_time.astimezone(timezone.utc) if item.start_time.tzinfo else item.start_time.replace(tzinfo=timezone.utc)
+        e_utc = item.end_time.astimezone(timezone.utc) if item.end_time.tzinfo else item.end_time.replace(tzinfo=timezone.utc)
+        s_iso = s_utc.isoformat()
+        e_iso = e_utc.isoformat()
+
+        # Verify event falls within an authorized work session
+        matching_ws = next(
+            (
+                ws
+                for ws in sessions
+                if ws.started <= e_iso and (ws.ended is None or ws.ended >= s_iso)
+            ),
+            None,
+        )
+        if not matching_ws:
+            rejected_outside_session += 1
+            continue
+
+        db.add(
+            ActivityEvent(
+                event_uid=item.event_uid,
+                employee_id=user.id,
+                session_id=matching_ws.id,
+                device_id=dev.id if dev else None,
+                event_type=item.event_type,
+                start_time=s_iso,
+                end_time=e_iso,
+                active_seconds=item.active_seconds,
+                idle_seconds=item.idle_seconds,
+                interaction_count=item.interaction_count,
+                is_offline_synced=item.is_offline_synced,
+                is_simulated=item.is_simulated,
+                status="RECORDED",
+                created_at=ts,
+            )
+        )
+
+        if item.app_name:
+            db.add(
+                ApplicationUsage(
+                    event_uid=f"app-{item.event_uid}",
+                    employee_id=user.id,
+                    session_id=matching_ws.id,
+                    app_name=item.app_name,
+                    category=item.app_category,
+                    start_time=s_iso,
+                    end_time=e_iso,
+                    duration_seconds=max(0, int((e_utc - s_utc).total_seconds())),
+                    is_approved=item.app_category in ("business_app", "Development tools", "Business applications"),
+                    created_at=ts,
+                )
+            )
+        if item.domain:
+            cat = item.website_category if item.website_category in WEBSITE_CATEGORIES else "Unclassified"
+            db.add(
+                WebsiteCategoryEvent(
+                    event_uid=f"web-{item.event_uid}",
+                    employee_id=user.id,
+                    session_id=matching_ws.id,
+                    domain=item.domain,
+                    category=cat,
+                    start_time=s_iso,
+                    end_time=e_iso,
+                    duration_seconds=max(0, int((e_utc - s_utc).total_seconds())),
+                    is_approved=cat != "Personal",
+                    is_simulated=item.is_simulated,
+                    created_at=ts,
+                )
+            )
+        accepted += 1
+
+    db.commit()
+    return {
+        "accepted": accepted,
+        "duplicates": duplicates,
+        "rejected_outside_session": rejected_outside_session,
+    }
+
+
+@router.get("/activity/events")
+def list_activity_events(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = visible_employee_ids(db, user)
+    rows = db.scalars(select(ActivityEvent).where(ActivityEvent.employee_id.in_(ids)).order_by(ActivityEvent.id.desc()).limit(200))
+    return [
+        {
+            "id": a.id,
+            "event_uid": a.event_uid,
+            "employee_id": a.employee_id,
+            "event_type": a.event_type,
+            "start_time": a.start_time,
+            "end_time": a.end_time,
+            "active_seconds": a.active_seconds,
+            "idle_seconds": a.idle_seconds,
+            "interaction_count": a.interaction_count,
+            "is_offline_synced": a.is_offline_synced,
+            "is_simulated": a.is_simulated,
+        }
+        for a in rows
+    ]
+
+
+@router.get("/applications")
+def list_applications(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = visible_employee_ids(db, user)
+    rows = db.scalars(select(ApplicationUsage).where(ApplicationUsage.employee_id.in_(ids)).order_by(ApplicationUsage.id.desc()).limit(200))
+    return [
+        {
+            "id": a.id,
+            "employee_id": a.employee_id,
+            "app_name": a.app_name,
+            "category": a.category,
+            "start_time": a.start_time,
+            "end_time": a.end_time,
+            "duration_seconds": a.duration_seconds,
+            "is_approved": a.is_approved,
+        }
+        for a in rows
+    ]
+
+
+@router.get("/websites")
+def list_websites(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = visible_employee_ids(db, user)
+    rows = db.scalars(select(WebsiteCategoryEvent).where(WebsiteCategoryEvent.employee_id.in_(ids)).order_by(WebsiteCategoryEvent.id.desc()).limit(200))
+    return [
+        {
+            "id": w.id,
+            "employee_id": w.employee_id,
+            "domain": w.domain,
+            "category": w.category,
+            "start_time": w.start_time,
+            "end_time": w.end_time,
+            "duration_seconds": w.duration_seconds,
+            "is_approved": w.is_approved,
+            "is_simulated": w.is_simulated,
+        }
+        for w in rows
+    ]
+
+
+@router.get("/privacy/notice")
+def get_privacy_notice(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    notice = db.scalar(select(PrivacyNotice).where(PrivacyNotice.is_active == True).order_by(PrivacyNotice.id.desc()))  # noqa: E712
+    consents = list(db.scalars(select(AuthorizationRecord).where(AuthorizationRecord.employee_id == user.id)))
+    return {
+        "notice": {
+            "version": notice.version if notice else "1.0",
+            "title": notice.title if notice else "Akshara Transparent Work Monitoring Notice",
+            "content": notice.content if notice else (
+                "Monitoring operates strictly during your explicitly started work session and stops at shift completion. "
+                "No typed characters, passwords, clipboard contents, private messages, or covert audio/video are collected. "
+                "Webcam attention signals and screenshots are disabled by default and require separate explicit authorization."
+            ),
+            "effective_date": notice.effective_date if notice else "2026-01-01",
+        },
+        "authorizations": [
+            {
+                "feature_name": c.feature_name,
+                "authorized": c.authorized,
+                "notice_version": c.notice_version,
+                "consented_at": c.consented_at,
+            }
+            for c in consents
+        ],
+    }
+
+
+@router.post("/privacy/consent")
+def record_consent(payload: ConsentIn, user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ts = now_iso()
+    rec = db.scalar(
+        select(AuthorizationRecord).where(
+            AuthorizationRecord.employee_id == user.id,
+            AuthorizationRecord.feature_name == payload.feature_name,
+        )
+    )
+    if rec:
+        rec.authorized = payload.authorized
+        rec.notice_version = payload.notice_version
+        rec.consented_at = ts
+        rec.revoked_at = None if payload.authorized else ts
+    else:
+        rec = AuthorizationRecord(
+            employee_id=user.id,
+            feature_name=payload.feature_name,
+            authorized=payload.authorized,
+            notice_version=payload.notice_version,
+            consented_at=ts,
+        )
+        db.add(rec)
+    record_audit(db, actor_id=user.id, action="privacy_consent_updated", entity_type="authorization", entity_id=payload.feature_name, details={"authorized": payload.authorized})
+    db.commit()
+    return {"feature_name": rec.feature_name, "authorized": rec.authorized}
+
+
+@router.get("/privacy/monitoring-options")
+def monitoring_options(user: Employee = Depends(get_current_user)):
+    """Explicitly report optional webcam/screenshot status (disabled by default, simulated only)."""
+    return {
+        "webcam_attention": {
+            "enabled": False,
+            "mode": "simulated_pending_authorization",
+            "facial_recognition": False,
+            "emotion_detection": False,
+            "raw_video_retained": False,
+            "note": "Disabled by default; requires explicit employee notice, consent, and legal/privacy review.",
+        },
+        "screenshot_verification": {
+            "enabled": False,
+            "mode": "simulated_pending_authorization",
+            "continuous_recording": False,
+            "retention_days": 30,
+            "note": "Disabled by default; requires separate authorization and visible indicator.",
+        },
+    }

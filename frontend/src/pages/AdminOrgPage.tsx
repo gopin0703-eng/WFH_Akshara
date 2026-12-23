@@ -1,0 +1,252 @@
+import React, { useEffect, useState } from 'react';
+import { Badge, Card, EmptyState } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
+import { apiClient, extractErrorMessage } from '../services/api';
+import type { DashboardData, NotificationItem } from '../types';
+
+export function AdminOrgPage({
+  dash,
+  notifications,
+  onRefresh,
+}: {
+  dash: DashboardData | null;
+  notifications: NotificationItem[];
+  onRefresh: () => Promise<void>;
+}) {
+  const { user, notify } = useAuth();
+  const [search, setSearch] = useState('');
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [policies, setPolicies] = useState<any[]>([]);
+  const [privacy, setPrivacy] = useState<any>(null);
+  const [newEmp, setNewEmp] = useState({
+    name: '',
+    email: '',
+    password: 'DemoOnly!2026',
+    department: 'Development',
+    designation: 'Software Engineer',
+    role: 'EMPLOYEE',
+    manager_id: '',
+  });
+
+  async function loadMeta() {
+    try {
+      const [pol, priv] = await Promise.all([
+        apiClient.get('/productivity/policies'),
+        apiClient.get('/privacy/notice'),
+      ]);
+      setPolicies(pol.data);
+      setPrivacy(priv.data);
+      if (['ADMIN', 'MANAGEMENT'].includes(user?.role || '')) {
+        const aud = await apiClient.get('/audit');
+        setAuditLogs(aud.data);
+      }
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  useEffect(() => {
+    loadMeta();
+  }, [user?.role]);
+
+  async function createEmployee(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/employees', {
+        ...newEmp,
+        manager_id: newEmp.manager_id ? Number(newEmp.manager_id) : null,
+      });
+      notify(`Employee ${newEmp.name} created`, 'success');
+      setNewEmp({ ...newEmp, name: '', email: '' });
+      await onRefresh();
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function toggleActive(id: number, active: boolean) {
+    try {
+      await apiClient.patch(`/employees/${id}`, { active: !active });
+      notify(`Account ${!active ? 'activated' : 'deactivated'}`, 'success');
+      await onRefresh();
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function markAllRead() {
+    try {
+      await apiClient.post('/notifications/read-all');
+      await onRefresh();
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  const managers = (dash?.people || []).filter((p) => p.role === 'MANAGER');
+  const filteredPeople = (dash?.people || []).filter((p) =>
+    (p.name + ' ' + p.email + ' ' + p.department).toLowerCase().includes(search.toLowerCase()),
+  );
+
+  return (
+    <div className="space-y-6">
+      <Card
+        title="Employee Directory & Account Management"
+        subtitle="Role-scoped directory; Administrators can create, assign managers, and activate/deactivate accounts."
+      >
+        {user?.role === 'ADMIN' && (
+          <form onSubmit={createEmployee} className="mb-5 grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-6">
+            <input required placeholder="Full name" value={newEmp.name} onChange={(e) => setNewEmp({ ...newEmp, name: e.target.value })} className="rounded border border-slate-300 bg-white px-2.5 py-2 text-xs" />
+            <input required type="email" placeholder="Email" value={newEmp.email} onChange={(e) => setNewEmp({ ...newEmp, email: e.target.value })} className="rounded border border-slate-300 bg-white px-2.5 py-2 text-xs" />
+            <select value={newEmp.department} onChange={(e) => setNewEmp({ ...newEmp, department: e.target.value })} className="rounded border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              {['Development', 'Sales', 'Recruitment', 'Operations', 'Customer Support'].map((d) => <option key={d}>{d}</option>)}
+            </select>
+            <select value={newEmp.role} onChange={(e) => setNewEmp({ ...newEmp, role: e.target.value })} className="rounded border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              {['EMPLOYEE', 'MANAGER', 'MANAGEMENT', 'ADMIN'].map((r) => <option key={r}>{r}</option>)}
+            </select>
+            <select value={newEmp.manager_id} onChange={(e) => setNewEmp({ ...newEmp, manager_id: e.target.value })} className="rounded border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <option value="">Reporting Manager...</option>
+              {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+            <button className="rounded bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800">Create Employee</button>
+          </form>
+        )}
+
+        <input
+          placeholder="Search name, email, or department..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="mb-3 w-72 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+        />
+
+        <div className="max-h-72 overflow-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-200 uppercase text-slate-500">
+              <tr>
+                <th className="py-2">Code</th>
+                <th className="py-2">Name</th>
+                <th className="py-2">Department</th>
+                <th className="py-2">Role</th>
+                <th className="py-2">Status</th>
+                {user?.role === 'ADMIN' && <th className="py-2">Action</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredPeople.map((p) => (
+                <tr key={p.id}>
+                  <td className="py-2 font-mono">{p.employee_code || `#${p.id}`}</td>
+                  <td className="py-2 font-medium">{p.name}</td>
+                  <td className="py-2">{p.department}</td>
+                  <td className="py-2"><Badge tone="blue">{p.role}</Badge></td>
+                  <td className="py-2"><Badge tone={p.active ? 'emerald' : 'rose'}>{p.active ? 'Active' : 'Inactive'}</Badge></td>
+                  {user?.role === 'ADMIN' && (
+                    <td className="py-2">
+                      {p.id !== user.id && (
+                        <button onClick={() => toggleActive(p.id, p.active)} className="text-blue-700 hover:underline">
+                          {p.active ? 'Deactivate' : 'Activate'}
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Notifications" action={<button onClick={markAllRead} className="text-xs text-blue-700 hover:underline">Mark all read</button>}>
+          {notifications.length ? (
+            <div className="max-h-56 space-y-2 overflow-y-auto">
+              {notifications.map((n) => (
+                <div key={n.id} className={`rounded-lg border p-2.5 text-xs ${n.is_read ? 'border-slate-100 bg-white' : 'border-blue-200 bg-blue-50'}`}>
+                  <p className="font-semibold text-slate-900">{n.title}</p>
+                  <p className="text-slate-600">{n.message}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState message="No notifications." />
+          )}
+        </Card>
+
+        <Card title="Monitoring & Privacy Policy" subtitle="Transparent boundary & consent status">
+          {privacy?.notice ? (
+            <div className="space-y-2 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">{privacy.notice.title} (v{privacy.notice.version})</p>
+              <p>{privacy.notice.content}</p>
+              <p className="text-slate-500">Optional Webcam & Screenshot features: Disabled by default (pending explicit authorization & legal review).</p>
+            </div>
+          ) : (
+            <EmptyState message="Loading privacy notice..." />
+          )}
+        </Card>
+      </div>
+
+      {policies.length > 0 && (
+        <Card title="Role-Specific Contribution Scoring Policies" subtitle="Configurable weights (validated to sum to 100%)">
+          <div className="overflow-x-auto text-xs">
+            <table className="w-full text-left">
+              <thead className="border-b border-slate-200 uppercase text-slate-500">
+                <tr>
+                  <th className="py-2">Role Category</th>
+                  <th className="py-2">Tasks %</th>
+                  <th className="py-2">Quality %</th>
+                  <th className="py-2">ERP/CRM %</th>
+                  <th className="py-2">Client %</th>
+                  <th className="py-2">Compliance %</th>
+                  <th className="py-2">Activity %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {policies.map((pol) => (
+                  <tr key={pol.id}>
+                    <td className="py-2 font-semibold">{pol.role_category}</td>
+                    <td className="py-2">{pol.task_weight}%</td>
+                    <td className="py-2">{pol.quality_weight}%</td>
+                    <td className="py-2">{pol.erp_crm_weight}%</td>
+                    <td className="py-2">{pol.client_weight}%</td>
+                    <td className="py-2">{pol.compliance_weight}%</td>
+                    <td className="py-2">{pol.activity_weight}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && (
+        <Card title="Security & Approval Audit Trail" subtitle="Immutable log of authentication, reviews, and administrative actions">
+          {auditLogs.length ? (
+            <div className="max-h-60 overflow-auto text-xs">
+              <table className="w-full text-left">
+                <thead className="border-b border-slate-200 uppercase text-slate-500">
+                  <tr>
+                    <th className="py-1.5">Timestamp</th>
+                    <th className="py-1.5">Actor</th>
+                    <th className="py-1.5">Action</th>
+                    <th className="py-1.5">Entity</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLogs.slice(0, 40).map((al) => (
+                    <tr key={al.id}>
+                      <td className="py-1.5">{al.created_at.slice(0, 19).replace('T', ' ')}</td>
+                      <td className="py-1.5">#{al.actor_id ?? 'system'}</td>
+                      <td className="py-1.5 font-medium">{al.action}</td>
+                      <td className="py-1.5">{al.entity_type} ({al.entity_id})</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState message="No audit logs recorded yet." />
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

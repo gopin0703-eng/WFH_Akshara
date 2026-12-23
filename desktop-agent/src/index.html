@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Akshara Work Intelligence — Desktop Agent</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #f8fafc; }
+    .wrap { max-width: 920px; margin: 24px auto; padding: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .muted { color: #94a3b8; font-size: 13px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    input, select { padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 13px; }
+    button { padding: 8px 14px; border-radius: 8px; border: 0; font-weight: 600; cursor: pointer; font-size: 13px; color: #fff; }
+    .btn-primary { background: #2563eb; }
+    .btn-green { background: #059669; }
+    .btn-amber { background: #d97706; }
+    .btn-red { background: #dc2626; }
+    .btn-slate { background: #475569; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-on { background: #065f46; color: #a7f3d0; }
+    .badge-off { background: #334155; color: #cbd5e1; }
+    .timer { font-family: monospace; font-size: 28px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Akshara Work Intelligence — Desktop Agent</h1>
+      <p class="muted">Transparent work-session companion. Collects aggregate active/idle intervals via OS powerMonitor only during authorized work sessions. Never captures keystrokes, passwords, or clipboard.</p>
+    </div>
+
+    <div id="loginCard" class="card">
+      <h2>Employee Sign-In</h2>
+      <div class="row">
+        <input id="apiBase" value="http://localhost:8001/api/v1" style="width: 240px;" />
+        <input id="email" value="employee@akshara.example" placeholder="Email" />
+        <input id="password" type="password" value="DemoOnly!2026" placeholder="Password" />
+        <button class="btn-primary" onclick="signIn()">Sign In</button>
+      </div>
+      <p id="loginErr" class="muted" style="color:#fda4af;"></p>
+    </div>
+
+    <div id="agentCard" class="card" style="display:none;">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <strong id="empName">Employee</strong> · <span id="empDept" class="muted"></span>
+          <div id="schedInfo" class="muted"></div>
+        </div>
+        <div>
+          <span id="monBadge" class="badge badge-off">Monitoring Stopped</span>
+          <button class="btn-slate" onclick="signOut()" style="margin-left:8px;">Sign Out</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 16px;">
+        <div class="timer" id="timer">00:00:00</div>
+        <button id="btnStart" class="btn-green" onclick="sessionAction('start')">Start Work</button>
+        <button id="btnBreak" class="btn-amber" onclick="sessionAction('break')">Start Break</button>
+        <button id="btnResume" class="btn-primary" onclick="sessionAction('resume')">Resume Work</button>
+        <button id="btnEnd" class="btn-red" onclick="sessionAction('end')">End Work</button>
+      </div>
+
+      <div class="row" style="margin-top: 14px;">
+        <span class="muted">OS Idle: <strong id="idleSec">0</strong>s</span>
+        <span class="muted">Offline Queue: <strong id="queueCount">0</strong></span>
+        <span class="muted">Connectivity: <strong id="connState">Online</strong></span>
+      </div>
+
+      <div id="noticeBox" class="muted" style="margin-top: 14px; padding: 10px; background: #0f172a; border-radius: 8px;"></div>
+    </div>
+  </div>
+
+  <script>
+    let token = null;
+    let user = null;
+    let deviceInfo = null;
+    let sessionStatus = 'stopped';
+    let sessionStartMs = null;
+    let tickHandle = null;
+
+    function apiBase() { return document.getElementById('apiBase').value.replace(/\/$/, ''); }
+
+    async function api(path, method = 'GET', body = null) {
+      const resp = await fetch(apiBase() + path, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'API error');
+      return data;
+    }
+
+    async function signIn() {
+      const errEl = document.getElementById('loginErr');
+      errEl.textContent = '';
+      try {
+        const res = await api('/auth/login', 'POST', {
+          email: document.getElementById('email').value,
+          password: document.getElementById('password').value,
+        });
+        token = res.access_token;
+        user = res.user;
+        deviceInfo = await window.aksharaDesktop.getDeviceInfo();
+        await api('/devices/register', 'POST', deviceInfo);
+        const notice = await api('/privacy/notice');
+        document.getElementById('noticeBox').textContent = notice.notice.title + ': ' + notice.notice.content;
+        document.getElementById('empName').textContent = user.name;
+        document.getElementById('empDept').textContent = user.department;
+        document.getElementById('loginCard').style.display = 'none';
+        document.getElementById('agentCard').style.display = 'block';
+        await refreshState();
+        tickHandle = setInterval(heartbeatTick, 15000);
+      } catch (e) {
+        errEl.textContent = e.message;
+      }
+    }
+
+    async function refreshState() {
+      const dash = await api('/dashboard');
+      sessionStatus = dash.status;
+      if (dash.schedule) {
+        document.getElementById('schedInfo').textContent =
+          `Schedule: ${dash.schedule.name} (${dash.schedule.start_time}–${dash.schedule.end_time} ${dash.schedule.timezone})`;
+      }
+      const open = dash.sessions.find((s) => s.employee_id === user.id && !s.ended);
+      sessionStartMs = open ? new Date(open.started).getTime() : null;
+      const badge = document.getElementById('monBadge');
+      badge.textContent = sessionStatus === 'working' ? 'Monitoring Active' : sessionStatus === 'break' ? 'On Break (Paused)' : 'Monitoring Stopped';
+      badge.className = 'badge ' + (sessionStatus === 'working' ? 'badge-on' : 'badge-off');
+      window.aksharaDesktop.setTrayStatus(badge.textContent);
+
+      document.getElementById('btnStart').disabled = sessionStatus !== 'stopped';
+      document.getElementById('btnBreak').disabled = sessionStatus !== 'working';
+      document.getElementById('btnResume').disabled = sessionStatus !== 'break';
+      document.getElementById('btnEnd').disabled = sessionStatus === 'stopped';
+      document.getElementById('queueCount').textContent = await window.aksharaDesktop.getQueueSize();
+    }
+
+    async function sessionAction(action) {
+      await api('/sessions/' + action, 'POST');
+      await refreshState();
+    }
+
+    async function heartbeatTick() {
+      if (!token) return;
+      const idle = await window.aksharaDesktop.getIdleSeconds();
+      document.getElementById('idleSec').textContent = idle;
+      if (sessionStatus === 'working') {
+        const now = new Date();
+        const start = new Date(now.getTime() - 15000);
+        await window.aksharaDesktop.enqueueEvent({
+          event_uid: 'desk-' + crypto.randomUUID(),
+          event_type: 'heartbeat',
+          start_time: start.toISOString(),
+          end_time: now.toISOString(),
+          active_seconds: idle >= 60 ? 0 : 15,
+          idle_seconds: idle >= 60 ? 15 : 0,
+          interaction_count: idle >= 60 ? 0 : 10,
+          is_simulated: false,
+        });
+      }
+      try {
+        await window.aksharaDesktop.flushQueue(apiBase(), token, deviceInfo.device_uid);
+        await api('/devices/heartbeat', 'POST', {
+          device_uid: deviceInfo.device_uid,
+          connectivity_status: 'ONLINE',
+          monitoring_authorized: sessionStatus === 'working',
+        });
+        document.getElementById('connState').textContent = 'Online';
+      } catch {
+        document.getElementById('connState').textContent = 'Offline (Queued)';
+      }
+      await refreshState();
+    }
+
+    setInterval(() => {
+      if (!sessionStartMs) {
+        document.getElementById('timer').textContent = '00:00:00';
+        return;
+      }
+      const sec = Math.max(0, Math.floor((Date.now() - sessionStartMs) / 1000));
+      const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      document.getElementById('timer').textContent = `${h}:${m}:${s}`;
+    }, 1000);
+
+    async function signOut() {
+      if (tickHandle) clearInterval(tickHandle);
+      try { await api('/auth/logout', 'POST'); } catch {}
+      token = null; user = null; sessionStartMs = null;
+      document.getElementById('agentCard').style.display = 'none';
+      document.getElementById('loginCard').style.display = 'block';
+    }
+  </script>
+</body>
+</html>
