@@ -21,7 +21,7 @@ services:
       DATABASE_URL: postgresql+psycopg://akshara:${POSTGRES_PASSWORD:-sandbox_local_only}@db:5432/akshara
       JWT_SECRET: ${JWT_SECRET:-akshara-local-demo-jwt-secret-change-in-prod-2026}
       DEMO_MODE: ${DEMO_MODE:-true}
-      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,https://wfh-akshara.vercel.app,https://wfh-akshara-gopz2.vercel.app
     depends_on:
       db:
         condition: service_healthy
