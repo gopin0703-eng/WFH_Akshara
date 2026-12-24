@@ -21,6 +21,12 @@ export function AdminOrgPage({
   const [monOpts, setMonOpts] = useState<any>(null);
   const [scrInterval, setScrInterval] = useState<number>(30);
   const [scrRetention, setScrRetention] = useState<number>(30);
+  const [approvedAppsText, setApprovedAppsText] = useState<string>('');
+  const [reportSched, setReportSched] = useState<{ hour: number; minute: number }>({ hour: 18, minute: 5 });
+  const [rolePerms, setRolePerms] = useState<Record<string, string[]>>({});
+  const [alertRules, setAlertRules] = useState<Record<string, string[]>>({});
+  const [newDept, setNewDept] = useState({ name: '', code: '', description: '' });
+  const [newSched, setNewSched] = useState({ name: '', start_time: '09:00', end_time: '18:00', break_allowance_minutes: 60 });
   const [newEmp, setNewEmp] = useState({
     name: '',
     email: '',
@@ -48,9 +54,87 @@ export function AdminOrgPage({
         setScrRetention(opts.data.screenshot_verification.retention_days);
       }
       if (['ADMIN', 'MANAGEMENT'].includes(user?.role || '')) {
-        const aud = await apiClient.get('/audit');
+        const [aud, apps, rsch, ar] = await Promise.all([
+          apiClient.get('/audit'),
+          apiClient.get('/admin/approved-apps'),
+          apiClient.get('/admin/report-schedule'),
+          apiClient.get('/notifications/rules'),
+        ]);
         setAuditLogs(aud.data);
+        setApprovedAppsText((apps.data?.apps || []).join(', '));
+        if (rsch.data) setReportSched({ hour: rsch.data.hour ?? 18, minute: rsch.data.minute ?? 5 });
+        if (ar.data?.rules) setAlertRules(ar.data.rules);
       }
+      if (user?.role === 'ADMIN') {
+        const rp = await apiClient.get('/roles/permissions');
+        setRolePerms(rp.data);
+      }
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function saveApprovedApps(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const apps = approvedAppsText.split(',').map((s) => s.trim()).filter(Boolean);
+      await apiClient.post('/admin/approved-apps', { apps });
+      notify('Approved applications updated', 'success');
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function saveReportSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/admin/report-schedule', { ...reportSched, timezone: 'Asia/Kolkata' });
+      notify(`Daily report schedule set to ${String(reportSched.hour).padStart(2, '0')}:${String(reportSched.minute).padStart(2, '0')} IST`, 'success');
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function createDepartment(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/departments', newDept);
+      notify(`Department ${newDept.name} created`, 'success');
+      setNewDept({ name: '', code: '', description: '' });
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function createSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/schedules', newSched);
+      notify(`Work schedule ${newSched.name} created`, 'success');
+      setNewSched({ name: '', start_time: '09:00', end_time: '18:00', break_allowance_minutes: 60 });
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function evaluateAlertsNow() {
+    try {
+      const { data } = await apiClient.post('/notifications/evaluate-alerts', {});
+      notify(`Evaluated alerts: ${data.notifications_created} notification(s) routed`, 'success');
+      await onRefresh();
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function toggleAlertRole(ruleKey: string, roleName: string) {
+    const current = alertRules[ruleKey] || [];
+    const next = current.includes(roleName) ? current.filter((r) => r !== roleName) : [...current, roleName];
+    const updated = { ...alertRules, [ruleKey]: next };
+    setAlertRules(updated);
+    try {
+      await apiClient.post('/notifications/rules', { rules: updated });
+      notify(`Updated routing for ${ruleKey}`, 'success');
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -252,7 +336,98 @@ export function AdminOrgPage({
                     {monOpts?.screenshot_verification?.enabled ? 'Revoke Consent' : 'Authorize Disclosed Captures'}
                   </button>
                 </div>
-                {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && (
+                {user?.role === 'ADMIN' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card title="Configure Departments & Work Schedules" subtitle="Create departments, shift timings, and break allowances">
+            <form onSubmit={createDepartment} className="mb-4 grid grid-cols-3 gap-2 text-xs">
+              <input required placeholder="Department Name" value={newDept.name} onChange={(e) => setNewDept({ ...newDept, name: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input required placeholder="Code (e.g. QA)" value={newDept.code} onChange={(e) => setNewDept({ ...newDept, code: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800">Add Department</button>
+            </form>
+            <form onSubmit={createSchedule} className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
+              <input required placeholder="Schedule Name" value={newSched.name} onChange={(e) => setNewSched({ ...newSched, name: e.target.value })} className="col-span-2 rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="time" value={newSched.start_time} onChange={(e) => setNewSched({ ...newSched, start_time: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="time" value={newSched.end_time} onChange={(e) => setNewSched({ ...newSched, end_time: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="number" min={0} max={180} value={newSched.break_allowance_minutes} onChange={(e) => setNewSched({ ...newSched, break_allowance_minutes: Number(e.target.value) })} placeholder="Break (m)" className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="col-span-2 sm:col-span-3 rounded bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Create Schedule</button>
+            </form>
+          </Card>
+
+          <Card title="Approved Applications & Report Schedule" subtitle="Define approved tools and automated daily report generation time (IST)">
+            <form onSubmit={saveApprovedApps} className="mb-4 space-y-2 text-xs">
+              <label className="block font-semibold text-slate-700">Approved Applications (comma separated)</label>
+              <input value={approvedAppsText} onChange={(e) => setApprovedAppsText(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800">Save Approved Apps</button>
+            </form>
+            <form onSubmit={saveReportSchedule} className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
+              <span className="font-semibold text-slate-700">Daily Report Time (IST):</span>
+              <input type="number" min={0} max={23} value={reportSched.hour} onChange={(e) => setReportSched({ ...reportSched, hour: Number(e.target.value) })} className="w-16 rounded border border-slate-300 px-2 py-1" />
+              <span>:</span>
+              <input type="number" min={0} max={59} value={reportSched.minute} onChange={(e) => setReportSched({ ...reportSched, minute: Number(e.target.value) })} className="w-16 rounded border border-slate-300 px-2 py-1" />
+              <button className="rounded bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Save Report Schedule</button>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {user?.role === 'ADMIN' && Object.keys(rolePerms).length > 0 && (
+        <Card title="Role-Based Permissions" subtitle="RBAC permission scopes configured per role">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            {Object.entries(rolePerms).map(([rname, perms]) => (
+              <div key={rname} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="font-bold text-slate-900">{rname}</p>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {perms.map((p) => <Badge key={p} tone="blue">{p}</Badge>)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && Object.keys(alertRules).length > 0 && (
+        <Card
+          title="Configurable Alert & Notification Routing"
+          subtitle="Route operational and productivity alerts to Employee, Manager, or Admin"
+          action={
+            <button onClick={evaluateAlertsNow} className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800">
+              Evaluate & Route Alerts Now
+            </button>
+          }
+        >
+          <div className="overflow-x-auto text-xs">
+            <table className="w-full text-left">
+              <thead className="border-b border-slate-200 uppercase text-slate-500">
+                <tr>
+                  <th className="py-2">Alert Condition</th>
+                  <th className="py-2">Employee</th>
+                  <th className="py-2">Manager</th>
+                  <th className="py-2">Admin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {Object.entries(alertRules).map(([ruleKey, roles]) => (
+                  <tr key={ruleKey}>
+                    <td className="py-2 font-medium">{ruleKey.replace(/_/g, ' ')}</td>
+                    {['EMPLOYEE', 'MANAGER', 'ADMIN'].map((r) => (
+                      <td key={r} className="py-2">
+                        <input
+                          type="checkbox"
+                          disabled={user?.role !== 'ADMIN'}
+                          checked={roles.includes(r)}
+                          onChange={() => toggleAlertRole(ruleKey, r)}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && (
                   <form onSubmit={saveScreenshotTimer} className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2.5">
                     <label className="text-slate-600">Timer (min):</label>
                     <input
@@ -310,6 +485,97 @@ export function AdminOrgPage({
                     <td className="py-2">{pol.client_weight}%</td>
                     <td className="py-2">{pol.compliance_weight}%</td>
                     <td className="py-2">{pol.activity_weight}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {user?.role === 'ADMIN' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card title="Configure Departments & Work Schedules" subtitle="Create departments, shift timings, and break allowances">
+            <form onSubmit={createDepartment} className="mb-4 grid grid-cols-3 gap-2 text-xs">
+              <input required placeholder="Department Name" value={newDept.name} onChange={(e) => setNewDept({ ...newDept, name: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input required placeholder="Code (e.g. QA)" value={newDept.code} onChange={(e) => setNewDept({ ...newDept, code: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800">Add Department</button>
+            </form>
+            <form onSubmit={createSchedule} className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
+              <input required placeholder="Schedule Name" value={newSched.name} onChange={(e) => setNewSched({ ...newSched, name: e.target.value })} className="col-span-2 rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="time" value={newSched.start_time} onChange={(e) => setNewSched({ ...newSched, start_time: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="time" value={newSched.end_time} onChange={(e) => setNewSched({ ...newSched, end_time: e.target.value })} className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input type="number" min={0} max={180} value={newSched.break_allowance_minutes} onChange={(e) => setNewSched({ ...newSched, break_allowance_minutes: Number(e.target.value) })} placeholder="Break (m)" className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="col-span-2 sm:col-span-3 rounded bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Create Schedule</button>
+            </form>
+          </Card>
+
+          <Card title="Approved Applications & Report Schedule" subtitle="Define approved tools and automated daily report generation time (IST)">
+            <form onSubmit={saveApprovedApps} className="mb-4 space-y-2 text-xs">
+              <label className="block font-semibold text-slate-700">Approved Applications (comma separated)</label>
+              <input value={approvedAppsText} onChange={(e) => setApprovedAppsText(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
+              <button className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800">Save Approved Apps</button>
+            </form>
+            <form onSubmit={saveReportSchedule} className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
+              <span className="font-semibold text-slate-700">Daily Report Time (IST):</span>
+              <input type="number" min={0} max={23} value={reportSched.hour} onChange={(e) => setReportSched({ ...reportSched, hour: Number(e.target.value) })} className="w-16 rounded border border-slate-300 px-2 py-1" />
+              <span>:</span>
+              <input type="number" min={0} max={59} value={reportSched.minute} onChange={(e) => setReportSched({ ...reportSched, minute: Number(e.target.value) })} className="w-16 rounded border border-slate-300 px-2 py-1" />
+              <button className="rounded bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Save Report Schedule</button>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {user?.role === 'ADMIN' && Object.keys(rolePerms).length > 0 && (
+        <Card title="Role-Based Permissions" subtitle="RBAC permission scopes configured per role">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            {Object.entries(rolePerms).map(([rname, perms]) => (
+              <div key={rname} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="font-bold text-slate-900">{rname}</p>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {perms.map((p) => <Badge key={p} tone="blue">{p}</Badge>)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && Object.keys(alertRules).length > 0 && (
+        <Card
+          title="Configurable Alert & Notification Routing"
+          subtitle="Route operational and productivity alerts to Employee, Manager, or Admin"
+          action={
+            <button onClick={evaluateAlertsNow} className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800">
+              Evaluate & Route Alerts Now
+            </button>
+          }
+        >
+          <div className="overflow-x-auto text-xs">
+            <table className="w-full text-left">
+              <thead className="border-b border-slate-200 uppercase text-slate-500">
+                <tr>
+                  <th className="py-2">Alert Condition</th>
+                  <th className="py-2">Employee</th>
+                  <th className="py-2">Manager</th>
+                  <th className="py-2">Admin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {Object.entries(alertRules).map(([ruleKey, roles]) => (
+                  <tr key={ruleKey}>
+                    <td className="py-2 font-medium">{ruleKey.replace(/_/g, ' ')}</td>
+                    {['EMPLOYEE', 'MANAGER', 'ADMIN'].map((r) => (
+                      <td key={r} className="py-2">
+                        <input
+                          type="checkbox"
+                          disabled={user?.role !== 'ADMIN'}
+                          checked={roles.includes(r)}
+                          onChange={() => toggleAlertRole(ruleKey, r)}
+                        />
+                      </td>
+                    ))}
                   </tr>
                 ))}
               </tbody>

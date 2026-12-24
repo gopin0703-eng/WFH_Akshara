@@ -388,3 +388,35 @@ def test_optional_screenshot_verification_and_access_audit(client: TestClient):
     opts_after = client.get("/api/v1/privacy/monitoring-options", headers=_hdr(emp_tok)).json()
     assert opts_after["screenshot_verification"]["interval_minutes"] == 15
     client.post("/api/v1/sessions/end", headers=_hdr(emp_tok))
+
+
+def test_admin_controls_and_alert_routing(client: TestClient):
+    admin_tok = _login(client, "admin@akshara.example")["access_token"]
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+
+    # Approved apps & report schedule (Admin only)
+    assert client.post("/api/v1/admin/approved-apps", headers=_hdr(emp_tok), json={"apps": ["VS Code"]}).status_code == 403
+    apps_res = client.post("/api/v1/admin/approved-apps", headers=_hdr(admin_tok), json={"apps": ["Akshara ERP", "VS Code"]})
+    assert apps_res.status_code == 200
+    assert "VS Code" in apps_res.json()["apps"]
+
+    sched_res = client.post("/api/v1/admin/report-schedule", headers=_hdr(admin_tok), json={"hour": 18, "minute": 30, "timezone": "Asia/Kolkata"})
+    assert sched_res.status_code == 200
+    assert sched_res.json()["minute"] == 30
+
+    # Role permissions
+    rp = client.get("/api/v1/roles/permissions", headers=_hdr(admin_tok))
+    assert rp.status_code == 200
+    assert "ADMIN" in rp.json()
+
+    # Alert routing rules & evaluation
+    rules = client.post(
+        "/api/v1/notifications/rules",
+        headers=_hdr(admin_tok),
+        json={"rules": {"not_logged_in": ["ADMIN"], "missing_daily_report": ["ADMIN"], "missed_deadline": ["EMPLOYEE", "MANAGER"]}},
+    )
+    assert rules.status_code == 200
+
+    eval_res = client.post("/api/v1/notifications/evaluate-alerts", headers=_hdr(admin_tok), json={})
+    assert eval_res.status_code == 200
+    assert eval_res.json()["notifications_created"] >= 1
