@@ -376,4 +376,15 @@ def test_optional_screenshot_verification_and_access_audit(client: TestClient):
     # Verify audit trail of screenshot access
     audit = client.get("/api/v1/audit", headers=_hdr(admin_tok)).json()
     assert any(a["action"] == "screenshot_records_accessed" for a in audit)
+
+    # Only ADMIN and MANAGEMENT can set org-wide screenshot timer
+    mgr_tok = _login(client, "manager@akshara.example")["access_token"]
+    mgmt_tok = _login(client, "management@akshara.example")["access_token"]
+    assert client.post("/api/v1/privacy/screenshot-config", headers=_hdr(emp_tok), json={"interval_minutes": 15}).status_code == 403
+    assert client.post("/api/v1/privacy/screenshot-config", headers=_hdr(mgr_tok), json={"interval_minutes": 15}).status_code == 403
+    assert client.post("/api/v1/privacy/screenshot-config", headers=_hdr(mgmt_tok), json={"interval_minutes": 20, "retention_days": 45}).status_code == 200
+    assert client.post("/api/v1/privacy/screenshot-config", headers=_hdr(admin_tok), json={"interval_minutes": 15, "retention_days": 30}).status_code == 200
+
+    opts_after = client.get("/api/v1/privacy/monitoring-options", headers=_hdr(emp_tok)).json()
+    assert opts_after["screenshot_verification"]["interval_minutes"] == 15
     client.post("/api/v1/sessions/end", headers=_hdr(emp_tok))

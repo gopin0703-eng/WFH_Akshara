@@ -152,6 +152,40 @@ function WorkspaceShell() {
     };
   }, [token, user, dash?.status]);
 
+  // Automatic disclosed screenshot interval timer (runs only when consented & session is active)
+  useEffect(() => {
+    if (!token || !user || !['EMPLOYEE', 'MANAGER'].includes(user.role) || dash?.status !== 'working') {
+      return;
+    }
+    let timerId: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+
+    apiClient.get('/privacy/monitoring-options').then(({ data }) => {
+      if (cancelled) return;
+      const scr = data?.screenshot_verification;
+      if (!scr?.enabled) return;
+      const intervalMin = Math.max(5, Number(scr.interval_minutes || 30));
+      timerId = setInterval(async () => {
+        try {
+          await apiClient.post('/activity/screenshots', {
+            trigger_type: 'configurable_interval',
+            interval_minutes: intervalMin,
+            retention_days: Number(scr.retention_days || 30),
+            sensitive_redaction_applied: true,
+            is_simulated: true,
+          });
+        } catch {
+          // Ignore transient errors
+        }
+      }, intervalMin * 60 * 1000);
+    }).catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearInterval(timerId);
+    };
+  }, [token, user, dash?.status]);
+
   if (!user) return <LoginPage />;
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;

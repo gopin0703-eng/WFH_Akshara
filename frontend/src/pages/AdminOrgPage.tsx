@@ -19,6 +19,8 @@ export function AdminOrgPage({
   const [policies, setPolicies] = useState<any[]>([]);
   const [privacy, setPrivacy] = useState<any>(null);
   const [monOpts, setMonOpts] = useState<any>(null);
+  const [scrInterval, setScrInterval] = useState<number>(30);
+  const [scrRetention, setScrRetention] = useState<number>(30);
   const [newEmp, setNewEmp] = useState({
     name: '',
     email: '',
@@ -39,10 +41,30 @@ export function AdminOrgPage({
       setPolicies(pol.data);
       setPrivacy(priv.data);
       setMonOpts(opts.data);
+      if (opts.data?.screenshot_verification?.interval_minutes) {
+        setScrInterval(opts.data.screenshot_verification.interval_minutes);
+      }
+      if (opts.data?.screenshot_verification?.retention_days) {
+        setScrRetention(opts.data.screenshot_verification.retention_days);
+      }
       if (['ADMIN', 'MANAGEMENT'].includes(user?.role || '')) {
         const aud = await apiClient.get('/audit');
         setAuditLogs(aud.data);
       }
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function saveScreenshotTimer(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiClient.post('/privacy/screenshot-config', {
+        interval_minutes: Number(scrInterval),
+        retention_days: Number(scrRetention),
+      });
+      notify(`Screenshot timer set to every ${scrInterval} minutes for all employees`, 'success');
+      await loadMeta();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -217,8 +239,8 @@ export function AdminOrgPage({
                   <div>
                     <p className="font-semibold text-slate-900">Disclosed Screenshot Verification (Disabled by Default)</p>
                     <p className="text-slate-600">
-                      Limited disclosed captures at configurable intervals (30m) or review triggers. No continuous recording;
-                      sensitive-info redaction, 30-day retention, and access audit logging enforced.
+                      Limited disclosed captures every {monOpts?.screenshot_verification?.interval_minutes ?? 30}m or on review triggers. No continuous recording;
+                      sensitive-info redaction, {monOpts?.screenshot_verification?.retention_days ?? 30}-day retention, and access audit logging enforced.
                     </p>
                   </div>
                   <button
@@ -230,6 +252,31 @@ export function AdminOrgPage({
                     {monOpts?.screenshot_verification?.enabled ? 'Revoke Consent' : 'Authorize Disclosed Captures'}
                   </button>
                 </div>
+                {['ADMIN', 'MANAGEMENT'].includes(user?.role || '') && (
+                  <form onSubmit={saveScreenshotTimer} className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2.5">
+                    <label className="text-slate-600">Timer (min):</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={240}
+                      value={scrInterval}
+                      onChange={(e) => setScrInterval(Number(e.target.value))}
+                      className="w-20 rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <label className="text-slate-600">Retention (days):</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={scrRetention}
+                      onChange={(e) => setScrRetention(Number(e.target.value))}
+                      className="w-20 rounded border border-slate-300 bg-white px-2 py-1"
+                    />
+                    <button className="rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800">
+                      Set Org-Wide Timer
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           ) : (

@@ -17,12 +17,13 @@ from ...models.entities import (
     Employee,
     PrivacyNotice,
     ScreenshotEvent,
+    SystemSetting,
     WebcamAttentionEvent,
     WebsiteCategoryEvent,
     WorkSession,
 )
 from ...security.audit import record_audit
-from ...security.rbac import assert_employee_in_scope, get_current_user, visible_employee_ids
+from ...security.rbac import assert_employee_in_scope, get_current_user, require_roles, visible_employee_ids
 
 router = APIRouter(tags=["Activity & Privacy"])
 
@@ -454,6 +455,72 @@ def record_consent(payload: ConsentIn, user: Employee = Depends(get_current_user
     return {"feature_name": rec.feature_name, "authorized": rec.authorized}
 
 
+def _get_screenshot_settings(db: Session) -> tuple[int, int]:
+    import json
+
+    interval = 30
+    retention = 30
+    s_int = db.scalar(select(SystemSetting).where(SystemSetting.key == "screenshot_interval_minutes"))
+    if s_int:
+        try:
+            interval = int(json.loads(s_int.value_json))
+        except Exception:
+            pass
+    s_ret = db.scalar(select(SystemSetting).where(SystemSetting.key == "screenshot_retention_days"))
+    if s_ret:
+        try:
+            retention = int(json.loads(s_ret.value_json))
+        except Exception:
+            pass
+    return interval, retention
+
+
+class ScreenshotConfigIn(BaseModel):
+    interval_minutes: int = Field(ge=5, le=240)
+    retention_days: int = Field(default=30, ge=1, le=365)
+
+
+@router.post("/privacy/screenshot-config")
+def update_screenshot_config(
+    payload: ScreenshotConfigIn,
+    user: Employee = Depends(require_roles("ADMIN", "MANAGEMENT")),
+    db: Session = Depends(get_db),
+):
+    """Allow only ADMIN or MANAGEMENT to set the org-wide screenshot timer and retention."""
+    import json
+
+    ts = now_iso()
+    for key, val, desc in [
+        ("screenshot_interval_minutes", payload.interval_minutes, "Org-wide disclosed screenshot interval in minutes"),
+        ("screenshot_retention_days", payload.retention_days, "Org-wide screenshot retention in days"),
+    ]:
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == key))
+        if row:
+            row.value_json = json.dumps(val)
+            row.updated_by = user.id
+            row.updated_at = ts
+        else:
+            db.add(
+                SystemSetting(
+                    key=key,
+                    value_json=json.dumps(val),
+                    description=desc,
+                    updated_by=user.id,
+                    updated_at=ts,
+                )
+            )
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="screenshot_config_updated",
+        entity_type="system_setting",
+        entity_id="screenshot_timer",
+        details={"interval_minutes": payload.interval_minutes, "retention_days": payload.retention_days},
+    )
+    db.commit()
+    return {"interval_minutes": payload.interval_minutes, "retention_days": payload.retention_days}
+
+
 @router.get("/privacy/monitoring-options")
 def monitoring_options(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
     """Explicitly report optional webcam/screenshot status (disabled by default, simulated only)."""
@@ -469,6 +536,7 @@ def monitoring_options(user: Employee = Depends(get_current_user), db: Session =
             AuthorizationRecord.feature_name == "screenshot_verification",
         )
     )
+    interval_minutes, retention_days = _get_screenshot_settings(db)
     return {
         "webcam_attention": {
             "enabled": bool(webcam_auth and webcam_auth.authorized),
@@ -484,8 +552,8 @@ def monitoring_options(user: Employee = Depends(get_current_user), db: Session =
             "default_enabled": False,
             "mode": "simulated_disclosed_capture",
             "continuous_recording": False,
-            "interval_minutes": 30,
-            "retention_days": 30,
+            "interval_minutes": interval_minutes,
+            "retention_days": retention_days,
             "sensitive_redaction": True,
             "note": "Disabled by default; limited disclosed captures only with retention limits and access audit trail.",
         },
@@ -628,16 +696,19 @@ def record_screenshot_event(
         raise HTTPException(status_code=409, detail="Screenshots can only be captured during an active authorized work session.")
 
     uid = payload.event_uid or f"scr-{uuid.uuid4()}"
+    cfg_interval, cfg_retention = _get_screenshot_settings(db)
+    use_interval = cfg_interval if payload.interval_minutes == 30 else payload.interval_minutes
+    use_retention = cfg_retention if payload.retention_days == 30 else payload.retention_days
     now_dt = now_utc()
-    expires = (now_dt + timedelta(days=payload.retention_days)).isoformat()
+    expires = (now_dt + timedelta(days=use_retention)).isoformat()
     ev = ScreenshotEvent(
         event_uid=uid,
         employee_id=user.id,
         session_id=open_ws.id,
         trigger_type=payload.trigger_type,
-        interval_minutes=payload.interval_minutes,
+        interval_minutes=use_interval,
         sensitive_redaction_applied=payload.sensitive_redaction_applied,
-        retention_days=payload.retention_days,
+        retention_days=use_retention,
         expires_at=expires,
         is_simulated=payload.is_simulated,
         summary_label=payload.summary_label[:200],
