@@ -177,7 +177,7 @@ def test_full_end_to_end_acceptance_scenario(client: TestClient):
     assert notice.status_code == 200
     assert client.post("/api/v1/sessions/start", headers=_hdr(emp_tok)).status_code == 200
 
-    # 4. Activity batch sync with duplicate prevention
+    # 4. Activity batch sync with duplicate prevention & 2.1 telemetry
     now_dt = datetime.now(timezone.utc)
     batch_payload = {
         "device_uid": "win-dev-001",
@@ -189,7 +189,12 @@ def test_full_end_to_end_acceptance_scenario(client: TestClient):
                 "end_time": now_dt.isoformat(),
                 "active_seconds": 540,
                 "idle_seconds": 60,
-                "interaction_count": 120,
+                "continuous_inactivity_seconds": 60,
+                "keyboard_count": 65,
+                "mouse_move_count": 40,
+                "mouse_click_count": 10,
+                "scroll_count": 5,
+                "last_interaction_at": (now_dt - timedelta(minutes=1)).isoformat(),
                 "app_name": "VS Code",
                 "app_category": "business_app",
                 "domain": "github.com",
@@ -202,6 +207,13 @@ def test_full_end_to_end_acceptance_scenario(client: TestClient):
     assert b1.json()["accepted"] == 1
     b2 = client.post("/api/v1/activity/batch", headers=_hdr(emp_tok), json=batch_payload)
     assert b2.json()["duplicates"] == 1
+
+    hourly = client.get(f"/api/v1/activity/hourly-distribution?day={today}", headers=_hdr(emp_tok))
+    assert hourly.status_code == 200
+    h_json = hourly.json()
+    assert h_json["total_active_seconds"] == 540
+    assert h_json["max_continuous_inactivity_seconds"] == 60
+    assert h_json["last_interaction_at"] is not None
 
     # 5. Employee uses dummy business portal
     p_res = client.post(

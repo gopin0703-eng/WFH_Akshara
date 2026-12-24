@@ -20,7 +20,7 @@ from ...models.entities import (
     WorkSession,
 )
 from ...security.audit import record_audit
-from ...security.rbac import get_current_user, visible_employee_ids
+from ...security.rbac import assert_employee_in_scope, get_current_user, visible_employee_ids
 
 router = APIRouter(tags=["Activity & Privacy"])
 
@@ -56,7 +56,13 @@ class ActivityBatchItem(BaseModel):
     end_time: datetime
     active_seconds: int = Field(default=0, ge=0, le=86400)
     idle_seconds: int = Field(default=0, ge=0, le=86400)
+    continuous_inactivity_seconds: int = Field(default=0, ge=0, le=86400)
     interaction_count: int = Field(default=0, ge=0, le=100000)
+    keyboard_count: int = Field(default=0, ge=0, le=100000)
+    mouse_move_count: int = Field(default=0, ge=0, le=100000)
+    mouse_click_count: int = Field(default=0, ge=0, le=100000)
+    scroll_count: int = Field(default=0, ge=0, le=100000)
+    last_interaction_at: datetime | None = None
     is_offline_synced: bool = False
     is_simulated: bool = True
     app_name: str | None = None
@@ -174,6 +180,16 @@ def ingest_activity_batch(payload: ActivityBatchIn, user: Employee = Depends(get
             rejected_outside_session += 1
             continue
 
+        total_interactions = item.interaction_count or (
+            item.keyboard_count + item.mouse_move_count + item.mouse_click_count + item.scroll_count
+        )
+        last_int_iso = None
+        if item.last_interaction_at:
+            li = item.last_interaction_at
+            last_int_iso = (li.astimezone(timezone.utc) if li.tzinfo else li.replace(tzinfo=timezone.utc)).isoformat()
+        elif total_interactions > 0:
+            last_int_iso = e_iso
+
         db.add(
             ActivityEvent(
                 event_uid=item.event_uid,
@@ -185,7 +201,13 @@ def ingest_activity_batch(payload: ActivityBatchIn, user: Employee = Depends(get
                 end_time=e_iso,
                 active_seconds=item.active_seconds,
                 idle_seconds=item.idle_seconds,
-                interaction_count=item.interaction_count,
+                continuous_inactivity_seconds=item.continuous_inactivity_seconds,
+                interaction_count=total_interactions,
+                keyboard_count=item.keyboard_count,
+                mouse_move_count=item.mouse_move_count,
+                mouse_click_count=item.mouse_click_count,
+                scroll_count=item.scroll_count,
+                last_interaction_at=last_int_iso,
                 is_offline_synced=item.is_offline_synced,
                 is_simulated=item.is_simulated,
                 status="RECORDED",
@@ -249,12 +271,91 @@ def list_activity_events(user: Employee = Depends(get_current_user), db: Session
             "end_time": a.end_time,
             "active_seconds": a.active_seconds,
             "idle_seconds": a.idle_seconds,
+            "continuous_inactivity_seconds": a.continuous_inactivity_seconds,
             "interaction_count": a.interaction_count,
+            "keyboard_count": a.keyboard_count,
+            "mouse_move_count": a.mouse_move_count,
+            "mouse_click_count": a.mouse_click_count,
+            "scroll_count": a.scroll_count,
+            "last_interaction_at": a.last_interaction_at,
             "is_offline_synced": a.is_offline_synced,
             "is_simulated": a.is_simulated,
         }
         for a in rows
     ]
+
+
+@router.get("/activity/hourly-distribution")
+def hourly_activity_distribution(
+    day: str | None = None,
+    employee_id: int | None = None,
+    user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return 24-hour activity distribution, interaction frequencies, and inactivity metrics."""
+    from ...core.database import now_utc
+
+    target_id = employee_id or user.id
+    assert_employee_in_scope(db, user, target_id)
+    target_day = day or str(now_utc().date())
+
+    buckets = {
+        h: {
+            "hour": f"{h:02d}:00",
+            "active_seconds": 0,
+            "idle_seconds": 0,
+            "max_continuous_inactivity_seconds": 0,
+            "keyboard_count": 0,
+            "mouse_move_count": 0,
+            "mouse_click_count": 0,
+            "scroll_count": 0,
+            "total_interactions": 0,
+        }
+        for h in range(24)
+    }
+
+    last_interaction_at: str | None = None
+    max_inactivity = 0
+    total_active = 0
+    total_idle = 0
+
+    rows = db.scalars(
+        select(ActivityEvent)
+        .where(ActivityEvent.employee_id == target_id)
+        .order_by(ActivityEvent.start_time.asc())
+    )
+    for a in rows:
+        if not a.start_time.startswith(target_day):
+            continue
+        try:
+            hr = datetime.fromisoformat(a.start_time).hour
+        except Exception:
+            hr = 0
+        b = buckets[hr]
+        b["active_seconds"] += a.active_seconds
+        b["idle_seconds"] += a.idle_seconds
+        b["max_continuous_inactivity_seconds"] = max(b["max_continuous_inactivity_seconds"], a.continuous_inactivity_seconds)
+        b["keyboard_count"] += a.keyboard_count
+        b["mouse_move_count"] += a.mouse_move_count
+        b["mouse_click_count"] += a.mouse_click_count
+        b["scroll_count"] += a.scroll_count
+        b["total_interactions"] += a.interaction_count
+
+        total_active += a.active_seconds
+        total_idle += a.idle_seconds
+        max_inactivity = max(max_inactivity, a.continuous_inactivity_seconds)
+        if a.last_interaction_at and (last_interaction_at is None or a.last_interaction_at > last_interaction_at):
+            last_interaction_at = a.last_interaction_at
+
+    return {
+        "employee_id": target_id,
+        "date": target_day,
+        "last_interaction_at": last_interaction_at,
+        "max_continuous_inactivity_seconds": max_inactivity,
+        "total_active_seconds": total_active,
+        "total_idle_seconds": total_idle,
+        "hours": [buckets[h] for h in range(24)],
+    }
 
 
 @router.get("/applications")

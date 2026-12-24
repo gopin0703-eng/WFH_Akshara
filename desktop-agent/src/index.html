@@ -63,7 +63,14 @@
       </div>
 
       <div class="row" style="margin-top: 14px;">
-        <span class="muted">OS Idle: <strong id="idleSec">0</strong>s</span>
+        <span class="muted">OS Idle (Continuous): <strong id="idleSec">0</strong>s</span>
+        <span class="muted">Keyboard: <strong id="kbCount">0</strong></span>
+        <span class="muted">Mouse Move: <strong id="mmCount">0</strong></span>
+        <span class="muted">Clicks: <strong id="mcCount">0</strong></span>
+        <span class="muted">Scrolls: <strong id="scCount">0</strong></span>
+        <span class="muted">Last Interaction: <strong id="lastInt">—</strong></span>
+      </div>
+      <div class="row" style="margin-top: 8px;">
         <span class="muted">Offline Queue: <strong id="queueCount">0</strong></span>
         <span class="muted">Connectivity: <strong id="connState">Online</strong></span>
       </div>
@@ -79,6 +86,38 @@
     let sessionStatus = 'stopped';
     let sessionStartMs = null;
     let tickHandle = null;
+
+    // Aggregate interaction counts & timestamp only (never key values, passwords, or clipboard)
+    let kbCount = 0;
+    let mmCount = 0;
+    let mcCount = 0;
+    let scCount = 0;
+    let lastInteractionIso = null;
+    let lastMoveSampleMs = 0;
+
+    function recordInteraction(kind) {
+      if (sessionStatus !== 'working') return;
+      const nowMs = Date.now();
+      if (kind === 'kb') kbCount += 1;
+      else if (kind === 'mc') mcCount += 1;
+      else if (kind === 'sc') scCount += 1;
+      else if (kind === 'mm') {
+        if (nowMs - lastMoveSampleMs < 250) return;
+        lastMoveSampleMs = nowMs;
+        mmCount += 1;
+      }
+      lastInteractionIso = new Date(nowMs).toISOString();
+      document.getElementById('kbCount').textContent = kbCount;
+      document.getElementById('mmCount').textContent = mmCount;
+      document.getElementById('mcCount').textContent = mcCount;
+      document.getElementById('scCount').textContent = scCount;
+      document.getElementById('lastInt').textContent = lastInteractionIso.slice(11, 19) + 'Z';
+    }
+
+    window.addEventListener('keydown', () => recordInteraction('kb'));
+    window.addEventListener('mousemove', () => recordInteraction('mm'));
+    window.addEventListener('mousedown', () => recordInteraction('mc'));
+    window.addEventListener('wheel', () => recordInteraction('sc'));
 
     function apiBase() { return document.getElementById('apiBase').value.replace(/\/$/, ''); }
 
@@ -151,6 +190,7 @@
       if (sessionStatus === 'working') {
         const now = new Date();
         const start = new Date(now.getTime() - 15000);
+        const totalInt = kbCount + mmCount + mcCount + scCount;
         await window.aksharaDesktop.enqueueEvent({
           event_uid: 'desk-' + crypto.randomUUID(),
           event_type: 'heartbeat',
@@ -158,9 +198,20 @@
           end_time: now.toISOString(),
           active_seconds: idle >= 60 ? 0 : 15,
           idle_seconds: idle >= 60 ? 15 : 0,
-          interaction_count: idle >= 60 ? 0 : 10,
+          continuous_inactivity_seconds: idle,
+          interaction_count: totalInt,
+          keyboard_count: kbCount,
+          mouse_move_count: mmCount,
+          mouse_click_count: mcCount,
+          scroll_count: scCount,
+          last_interaction_at: lastInteractionIso,
           is_simulated: false,
         });
+        kbCount = 0; mmCount = 0; mcCount = 0; scCount = 0;
+        document.getElementById('kbCount').textContent = '0';
+        document.getElementById('mmCount').textContent = '0';
+        document.getElementById('mcCount').textContent = '0';
+        document.getElementById('scCount').textContent = '0';
       }
       try {
         await window.aksharaDesktop.flushQueue(apiBase(), token, deviceInfo.device_uid);

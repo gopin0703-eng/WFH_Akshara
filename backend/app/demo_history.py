@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from .core.database import engine, now_iso
 from .models.entities import (
+    ActivityEvent,
     ApplicationUsage,
     ApprovalRequest,
     Attendance,
@@ -167,6 +168,41 @@ def seed_history() -> None:
                         created_at=ts,
                     )
                 )
+
+                # Granular hourly activity telemetry (counts & timestamps only; no typed content)
+                if emp_idx < 5 and offset <= 3:
+                    for hr_off in range(8):
+                        h_start = ws_start + timedelta(hours=hr_off)
+                        h_end = h_start + timedelta(hours=1)
+                        idle_s = 300 if hr_off == 4 else 60
+                        active_s = 3600 - idle_s
+                        kb = 420 + (hr_off * 35)
+                        mm = 900 + (hr_off * 40)
+                        mc = 110 + (hr_off * 12)
+                        sc = 65 + (hr_off * 8)
+                        db.add(
+                            ActivityEvent(
+                                event_uid=f"seed-act-{emp.id}-{day_str}-{hr_off}",
+                                employee_id=emp.id,
+                                session_id=ws.id,
+                                event_type="hourly_summary",
+                                start_time=h_start.isoformat(),
+                                end_time=h_end.isoformat(),
+                                active_seconds=active_s,
+                                idle_seconds=idle_s,
+                                continuous_inactivity_seconds=idle_s,
+                                interaction_count=kb + mm + mc + sc,
+                                keyboard_count=kb,
+                                mouse_move_count=mm,
+                                mouse_click_count=mc,
+                                scroll_count=sc,
+                                last_interaction_at=(h_end - timedelta(seconds=idle_s)).isoformat(),
+                                is_offline_synced=False,
+                                is_simulated=True,
+                                status="RECORDED",
+                                created_at=ts,
+                            )
+                        )
 
                 # Verified business event
                 ev_start = ws_start + timedelta(hours=4, minutes=45)

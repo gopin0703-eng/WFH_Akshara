@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Badge, Card, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
@@ -25,6 +26,8 @@ export function ApprovalsActivityPage({
   const { user, notify } = useAuth();
   const [activityEvents, setActivityEvents] = useState<any[]>([]);
   const [appUsage, setAppUsage] = useState<any[]>([]);
+  const [hourlyDist, setHourlyDist] = useState<any>(null);
+  const [activityDay, setActivityDay] = useState<string>(new Date().toISOString().slice(0, 10));
   const [form, setForm] = useState({
     request_type: 'Productive-time correction',
     target_date: new Date().toISOString().slice(0, 10),
@@ -36,12 +39,14 @@ export function ApprovalsActivityPage({
 
   async function loadActivity() {
     try {
-      const [ev, apps] = await Promise.all([
+      const [ev, apps, hd] = await Promise.all([
         apiClient.get('/activity/events'),
         apiClient.get('/applications'),
+        apiClient.get(`/activity/hourly-distribution?day=${activityDay}`),
       ]);
       setActivityEvents(ev.data);
       setAppUsage(apps.data);
+      setHourlyDist(hd.data);
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -49,7 +54,7 @@ export function ApprovalsActivityPage({
 
   useEffect(() => {
     loadActivity();
-  }, []);
+  }, [activityDay]);
 
   async function submitRequest(e: React.FormEvent) {
     e.preventDefault();
@@ -175,28 +180,91 @@ export function ApprovalsActivityPage({
         )}
       </Card>
 
+      <Card
+        title="Hourly Activity Distribution & Interaction Frequencies"
+        subtitle="Interaction counts and timestamps only — no typed content, passwords, or clipboard contents are ever captured."
+        action={
+          <input
+            type="date"
+            value={activityDay}
+            onChange={(e) => setActivityDay(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+          />
+        }
+      >
+        {hourlyDist && (
+          <div className="mb-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <p className="text-slate-500">Active Time</p>
+              <p className="font-bold text-slate-900">{Math.round((hourlyDist.total_active_seconds || 0) / 60)} min</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <p className="text-slate-500">Inactive Time</p>
+              <p className="font-bold text-slate-900">{Math.round((hourlyDist.total_idle_seconds || 0) / 60)} min</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <p className="text-slate-500">Max Continuous Inactivity</p>
+              <p className="font-bold text-slate-900">{Math.round((hourlyDist.max_continuous_inactivity_seconds || 0) / 60)} min</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <p className="text-slate-500">Last Interaction (UTC)</p>
+              <p className="font-bold text-slate-900">{hourlyDist.last_interaction_at ? hourlyDist.last_interaction_at.slice(11, 19) : '—'}</p>
+            </div>
+          </div>
+        )}
+        {hourlyDist?.hours?.some((h: any) => h.active_seconds > 0 || h.idle_seconds > 0) ? (
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={hourlyDist.hours.map((h: any) => ({
+                  hour: h.hour.slice(0, 2),
+                  activeMin: Math.round(h.active_seconds / 60),
+                  idleMin: Math.round(h.idle_seconds / 60),
+                }))}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="hour" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Legend />
+                <Bar dataKey="activeMin" name="Active (min)" stackId="a" fill="#10b981" />
+                <Bar dataKey="idleMin" name="Inactive (min)" stackId="a" fill="#f59e0b" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <EmptyState message="No hourly activity intervals recorded for this date. Select yesterday for seeded demo telemetry." />
+        )}
+      </Card>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card title="Recorded Activity Heartbeats" subtitle="Employee-visible aggregate counts and idle intervals">
+        <Card title="Recorded Activity Telemetry" subtitle="Keyboard, mouse move/click, scroll counts, continuous inactivity, and last interaction">
           {activityEvents.length ? (
             <div className="max-h-64 overflow-auto text-xs">
               <table className="w-full text-left">
                 <thead className="border-b border-slate-200 text-slate-500">
                   <tr>
-                    <th className="py-1.5">Type</th>
                     <th className="py-1.5">Start</th>
-                    <th className="py-1.5">Active (s)</th>
-                    <th className="py-1.5">Idle (s)</th>
-                    <th className="py-1.5">Offline Sync</th>
+                    <th className="py-1.5">KB</th>
+                    <th className="py-1.5">Move</th>
+                    <th className="py-1.5">Click</th>
+                    <th className="py-1.5">Scroll</th>
+                    <th className="py-1.5">Active/Idle</th>
+                    <th className="py-1.5">Cont. Idle</th>
+                    <th className="py-1.5">Last Int.</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {activityEvents.slice(0, 30).map((ev) => (
                     <tr key={ev.id}>
-                      <td className="py-1.5">{ev.event_type}</td>
                       <td className="py-1.5">{ev.start_time.slice(11, 19)}</td>
-                      <td className="py-1.5">{ev.active_seconds}</td>
-                      <td className="py-1.5">{ev.idle_seconds}</td>
-                      <td className="py-1.5">{ev.is_offline_synced ? 'Yes' : 'No'}</td>
+                      <td className="py-1.5">{ev.keyboard_count ?? 0}</td>
+                      <td className="py-1.5">{ev.mouse_move_count ?? 0}</td>
+                      <td className="py-1.5">{ev.mouse_click_count ?? 0}</td>
+                      <td className="py-1.5">{ev.scroll_count ?? 0}</td>
+                      <td className="py-1.5">{ev.active_seconds}s / {ev.idle_seconds}s</td>
+                      <td className="py-1.5">{ev.continuous_inactivity_seconds ?? 0}s</td>
+                      <td className="py-1.5">{ev.last_interaction_at ? ev.last_interaction_at.slice(11, 19) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
