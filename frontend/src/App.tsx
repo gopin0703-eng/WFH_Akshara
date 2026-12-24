@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -58,6 +58,99 @@ function WorkspaceShell() {
     const timer = setInterval(refresh, 15000);
     return () => clearInterval(timer);
   }, [token, refresh]);
+
+  // Privacy-preserving session activity counter (counts & timestamps only; never key values or text)
+  const activityRef = useRef({
+    kb: 0,
+    mm: 0,
+    mc: 0,
+    sc: 0,
+    lastIntIso: null as string | null,
+    lastMoveMs: 0,
+    lastAnyMs: Date.now(),
+  });
+
+  useEffect(() => {
+    if (!token || !user || !['EMPLOYEE', 'MANAGER'].includes(user.role) || dash?.status !== 'working') {
+      return;
+    }
+    const st = activityRef.current;
+    st.lastAnyMs = Date.now();
+
+    const onKey = () => {
+      st.kb += 1;
+      st.lastAnyMs = Date.now();
+      st.lastIntIso = new Date(st.lastAnyMs).toISOString();
+    };
+    const onMove = () => {
+      const now = Date.now();
+      if (now - st.lastMoveMs < 250) return;
+      st.lastMoveMs = now;
+      st.mm += 1;
+      st.lastAnyMs = now;
+      st.lastIntIso = new Date(now).toISOString();
+    };
+    const onClick = () => {
+      st.mc += 1;
+      st.lastAnyMs = Date.now();
+      st.lastIntIso = new Date(st.lastAnyMs).toISOString();
+    };
+    const onScroll = () => {
+      st.sc += 1;
+      st.lastAnyMs = Date.now();
+      st.lastIntIso = new Date(st.lastAnyMs).toISOString();
+    };
+
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mousedown', onClick);
+    window.addEventListener('wheel', onScroll);
+
+    const flushTimer = setInterval(async () => {
+      const nowMs = Date.now();
+      const idleSec = Math.floor((nowMs - st.lastAnyMs) / 1000);
+      const isIdle = idleSec >= 60;
+      const payload = {
+        device_uid: 'web-browser',
+        events: [
+          {
+            event_uid: `web-${crypto.randomUUID()}`,
+            event_type: 'heartbeat',
+            start_time: new Date(nowMs - 15000).toISOString(),
+            end_time: new Date(nowMs).toISOString(),
+            active_seconds: isIdle ? 0 : 15,
+            idle_seconds: isIdle ? 15 : 0,
+            continuous_inactivity_seconds: isIdle ? idleSec : 0,
+            keyboard_count: st.kb,
+            mouse_move_count: st.mm,
+            mouse_click_count: st.mc,
+            scroll_count: st.sc,
+            last_interaction_at: st.lastIntIso,
+            app_name: 'Akshara Web Workspace',
+            app_category: 'business_app',
+            is_simulated: false,
+          },
+        ],
+      };
+      st.kb = 0;
+      st.mm = 0;
+      st.mc = 0;
+      st.sc = 0;
+      try {
+        await apiClient.post('/activity/batch', payload);
+      } catch {
+        // Ignore transient errors
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mousedown', onClick);
+      window.removeEventListener('wheel', onScroll);
+      clearInterval(flushTimer);
+    };
+  }, [token, user, dash?.status]);
 
   if (!user) return <LoginPage />;
 

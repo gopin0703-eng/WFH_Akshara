@@ -257,14 +257,14 @@ export function ApprovalsActivityPage({
                 <tbody className="divide-y divide-slate-100">
                   {activityEvents.slice(0, 30).map((ev) => (
                     <tr key={ev.id}>
-                      <td className="py-1.5">{ev.start_time.slice(11, 19)}</td>
-                      <td className="py-1.5">{ev.keyboard_count ?? 0}</td>
+                      <td className="py-1.5">{ev.start_time.slice(0, 19).replace('T', ' ')}</td>
+                      <td className="py-1.5 font-semibold">{ev.keyboard_count ?? 0}</td>
                       <td className="py-1.5">{ev.mouse_move_count ?? 0}</td>
-                      <td className="py-1.5">{ev.mouse_click_count ?? 0}</td>
+                      <td className="py-1.5 font-semibold">{ev.mouse_click_count ?? 0}</td>
                       <td className="py-1.5">{ev.scroll_count ?? 0}</td>
                       <td className="py-1.5">{ev.active_seconds}s / {ev.idle_seconds}s</td>
                       <td className="py-1.5">{ev.continuous_inactivity_seconds ?? 0}s</td>
-                      <td className="py-1.5">{ev.last_interaction_at ? ev.last_interaction_at.slice(11, 19) : '—'}</td>
+                      <td className="py-1.5">{ev.last_interaction_at ? ev.last_interaction_at.slice(0, 19).replace('T', ' ') : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
