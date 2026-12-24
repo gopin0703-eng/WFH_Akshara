@@ -48,14 +48,14 @@ export function AdminOrgPage({
     }
   }
 
-  async function toggleWebcamConsent(authorized: boolean) {
+  async function toggleFeatureConsent(featureName: 'webcam_attention' | 'screenshot_verification', authorized: boolean) {
     try {
       await apiClient.post('/privacy/consent', {
-        feature_name: 'webcam_attention',
+        feature_name: featureName,
         authorized,
         notice_version: privacy?.notice?.version || '1.0',
       });
-      notify(`Optional webcam attention signals ${authorized ? 'authorized' : 'disabled'}`, 'success');
+      notify(`${featureName.replace('_', ' ')} ${authorized ? 'authorized' : 'disabled'}`, 'success');
       await loadMeta();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
@@ -203,7 +203,7 @@ export function AdminOrgPage({
                     </p>
                   </div>
                   <button
-                    onClick={() => toggleWebcamConsent(!monOpts?.webcam_attention?.enabled)}
+                    onClick={() => toggleFeatureConsent('webcam_attention', !monOpts?.webcam_attention?.enabled)}
                     className={`rounded-lg px-3 py-1.5 font-semibold text-white ${
                       monOpts?.webcam_attention?.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-blue-700 hover:bg-blue-800'
                     }`}
@@ -212,7 +212,25 @@ export function AdminOrgPage({
                   </button>
                 </div>
               </div>
-              <p className="text-slate-500">Screenshot Capture: Disabled by default (pending explicit assessment & authorization).</p>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">Disclosed Screenshot Verification (Disabled by Default)</p>
+                    <p className="text-slate-600">
+                      Limited disclosed captures at configurable intervals (30m) or review triggers. No continuous recording;
+                      sensitive-info redaction, 30-day retention, and access audit logging enforced.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => toggleFeatureConsent('screenshot_verification', !monOpts?.screenshot_verification?.enabled)}
+                    className={`rounded-lg px-3 py-1.5 font-semibold text-white ${
+                      monOpts?.screenshot_verification?.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-blue-700 hover:bg-blue-800'
+                    }`}
+                  >
+                    {monOpts?.screenshot_verification?.enabled ? 'Revoke Consent' : 'Authorize Disclosed Captures'}
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <EmptyState message="Loading privacy notice..." />

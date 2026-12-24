@@ -250,6 +250,25 @@ class WebcamAttentionEvent(Base):
     recorded_at: Mapped[str] = mapped_column(String(64), default="")
 
 
+class ScreenshotEvent(Base):
+    """Disclosed, limited screenshot verification metadata with retention and redaction flags."""
+
+    __tablename__ = "screenshot_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_uid: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("work_sessions.id"), nullable=True)
+    trigger_type: Mapped[str] = mapped_column(String(40), default="configurable_interval")
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    sensitive_redaction_applied: Mapped[bool] = mapped_column(Boolean, default=True)
+    retention_days: Mapped[int] = mapped_column(Integer, default=30)
+    expires_at: Mapped[str] = mapped_column(String(64), default="")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
+    summary_label: Mapped[str] = mapped_column(String(200), default="Simulated disclosed workspace capture")
+    captured_at: Mapped[str] = mapped_column(String(64), default="")
+
+
 class ApplicationUsage(Base):
     __tablename__ = "application_usage"
 

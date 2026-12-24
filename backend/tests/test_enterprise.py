@@ -336,3 +336,44 @@ def test_optional_webcam_attention_consent_and_signals(client: TestClient):
     )
     assert revoked.status_code == 403
     client.post("/api/v1/sessions/end", headers=_hdr(emp_tok))
+
+
+def test_optional_screenshot_verification_and_access_audit(client: TestClient):
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    admin_tok = _login(client, "admin@akshara.example")["access_token"]
+
+    opts = client.get("/api/v1/privacy/monitoring-options", headers=_hdr(emp_tok)).json()
+    assert opts["screenshot_verification"]["enabled"] is False
+    assert opts["screenshot_verification"]["continuous_recording"] is False
+
+    # Blocked without consent
+    blocked = client.post(
+        "/api/v1/activity/screenshots",
+        headers=_hdr(emp_tok),
+        json={"trigger_type": "configurable_interval"},
+    )
+    assert blocked.status_code == 403
+
+    client.post("/api/v1/sessions/start", headers=_hdr(emp_tok))
+    client.post(
+        "/api/v1/privacy/consent",
+        headers=_hdr(emp_tok),
+        json={"feature_name": "screenshot_verification", "authorized": True, "notice_version": "1.0"},
+    )
+    cap = client.post(
+        "/api/v1/activity/screenshots",
+        headers=_hdr(emp_tok),
+        json={"trigger_type": "review_trigger", "interval_minutes": 30, "retention_days": 30, "sensitive_redaction_applied": True},
+    )
+    assert cap.status_code == 201
+    assert cap.json()["sensitive_redaction_applied"] is True
+    assert cap.json()["retention_days"] == 30
+
+    listed = client.get("/api/v1/activity/screenshots", headers=_hdr(emp_tok))
+    assert listed.status_code == 200
+    assert len(listed.json()["events"]) >= 1
+
+    # Verify audit trail of screenshot access
+    audit = client.get("/api/v1/audit", headers=_hdr(admin_tok)).json()
+    assert any(a["action"] == "screenshot_records_accessed" for a in audit)
+    client.post("/api/v1/sessions/end", headers=_hdr(emp_tok))

@@ -29,6 +29,8 @@ export function ApprovalsActivityPage({
   const [hourlyDist, setHourlyDist] = useState<any>(null);
   const [webcamData, setWebcamData] = useState<any>(null);
   const [webcamEnabled, setWebcamEnabled] = useState(false);
+  const [screenshotData, setScreenshotData] = useState<any>(null);
+  const [screenshotEnabled, setScreenshotEnabled] = useState(false);
   const [activityDay, setActivityDay] = useState<string>(new Date().toISOString().slice(0, 10));
   const [form, setForm] = useState({
     request_type: 'Productive-time correction',
@@ -41,18 +43,37 @@ export function ApprovalsActivityPage({
 
   async function loadActivity() {
     try {
-      const [ev, apps, hd, cam, opts] = await Promise.all([
+      const [ev, apps, hd, cam, scr, opts] = await Promise.all([
         apiClient.get('/activity/events'),
         apiClient.get('/applications'),
         apiClient.get(`/activity/hourly-distribution?day=${activityDay}`),
         apiClient.get('/activity/webcam-signals'),
+        apiClient.get('/activity/screenshots'),
         apiClient.get('/privacy/monitoring-options'),
       ]);
       setActivityEvents(ev.data);
       setAppUsage(apps.data);
       setHourlyDist(hd.data);
       setWebcamData(cam.data);
+      setScreenshotData(scr.data);
       setWebcamEnabled(Boolean(opts.data?.webcam_attention?.enabled));
+      setScreenshotEnabled(Boolean(opts.data?.screenshot_verification?.enabled));
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function sendSimulatedScreenshot(triggerType: 'configurable_interval' | 'review_trigger') {
+    try {
+      await apiClient.post('/activity/screenshots', {
+        trigger_type: triggerType,
+        interval_minutes: 30,
+        sensitive_redaction_applied: true,
+        retention_days: 30,
+        is_simulated: true,
+      });
+      notify('Simulated disclosed screenshot event logged', 'success');
+      await loadActivity();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -375,6 +396,57 @@ export function ApprovalsActivityPage({
           </div>
         ) : (
           <EmptyState message={webcamEnabled ? 'No webcam attention signals recorded yet during an active session.' : 'Disabled by default. Authorize under Directory & Privacy to test simulated supporting signals.'} />
+        )}
+      </Card>
+
+      <Card
+        title="Disclosed Screenshot Verification (Limited & Retention-Bound)"
+        subtitle={screenshotData?.policy_note || 'No continuous recording; sensitive-info redaction, 30-day retention, and access audit logging.'}
+        action={
+          <div className="flex items-center gap-2">
+            <Badge tone={screenshotEnabled ? 'emerald' : 'slate'}>{screenshotEnabled ? 'Disclosed Indicator Active' : 'Disabled by Default'}</Badge>
+            {screenshotEnabled && ['EMPLOYEE', 'MANAGER'].includes(user?.role || '') && (
+              <>
+                <button onClick={() => sendSimulatedScreenshot('configurable_interval')} className="rounded bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800">
+                  Log Interval Capture
+                </button>
+                <button onClick={() => sendSimulatedScreenshot('review_trigger')} className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700">
+                  Log Review Trigger
+                </button>
+              </>
+            )}
+          </div>
+        }
+      >
+        {screenshotData?.events?.length ? (
+          <div className="max-h-52 overflow-auto text-xs">
+            <table className="w-full text-left">
+              <thead className="border-b border-slate-200 text-slate-500">
+                <tr>
+                  <th className="py-1.5">Captured (UTC)</th>
+                  <th className="py-1.5">Trigger</th>
+                  <th className="py-1.5">Interval</th>
+                  <th className="py-1.5">Redacted</th>
+                  <th className="py-1.5">Retention Expiry</th>
+                  <th className="py-1.5">Mode</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {screenshotData.events.slice(0, 20).map((s: any) => (
+                  <tr key={s.id}>
+                    <td className="py-1.5">{s.captured_at.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="py-1.5">{s.trigger_type}</td>
+                    <td className="py-1.5">{s.interval_minutes}m</td>
+                    <td className="py-1.5"><Badge tone="emerald">{s.sensitive_redaction_applied ? 'Yes' : 'No'}</Badge></td>
+                    <td className="py-1.5">{s.expires_at.slice(0, 10)} ({s.retention_days}d)</td>
+                    <td className="py-1.5"><Badge tone="slate">{s.is_simulated ? 'Simulated' : 'Hardware'}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState message={screenshotEnabled ? 'No disclosed screenshot captures logged yet during an active session.' : 'Disabled by default. Authorize under Directory & Privacy to test disclosed capture logging.'} />
         )}
       </Card>
     </div>

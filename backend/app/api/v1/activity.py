@@ -16,6 +16,7 @@ from ...models.entities import (
     DesktopDevice,
     Employee,
     PrivacyNotice,
+    ScreenshotEvent,
     WebcamAttentionEvent,
     WebsiteCategoryEvent,
     WorkSession,
@@ -462,6 +463,12 @@ def monitoring_options(user: Employee = Depends(get_current_user), db: Session =
             AuthorizationRecord.feature_name == "webcam_attention",
         )
     )
+    screen_auth = db.scalar(
+        select(AuthorizationRecord).where(
+            AuthorizationRecord.employee_id == user.id,
+            AuthorizationRecord.feature_name == "screenshot_verification",
+        )
+    )
     return {
         "webcam_attention": {
             "enabled": bool(webcam_auth and webcam_auth.authorized),
@@ -473,11 +480,14 @@ def monitoring_options(user: Employee = Depends(get_current_user), db: Session =
             "note": "Disabled by default; requires explicit employee notice and consent. Supporting indicator only — never triggers automatic penalties.",
         },
         "screenshot_verification": {
-            "enabled": False,
-            "mode": "simulated_pending_authorization",
+            "enabled": bool(screen_auth and screen_auth.authorized),
+            "default_enabled": False,
+            "mode": "simulated_disclosed_capture",
             "continuous_recording": False,
+            "interval_minutes": 30,
             "retention_days": 30,
-            "note": "Disabled by default; requires separate authorization and visible indicator.",
+            "sensitive_redaction": True,
+            "note": "Disabled by default; limited disclosed captures only with retention limits and access audit trail.",
         },
     }
 
@@ -570,6 +580,128 @@ def list_webcam_signals(user: Employee = Depends(get_current_user), db: Session 
                 "workstation_absent": r.workstation_absent,
                 "is_simulated": r.is_simulated,
                 "recorded_at": r.recorded_at,
+            }
+            for r in rows
+        ],
+    }
+
+
+class ScreenshotCaptureIn(BaseModel):
+    event_uid: str | None = None
+    trigger_type: str = "configurable_interval"
+    interval_minutes: int = Field(default=30, ge=5, le=240)
+    sensitive_redaction_applied: bool = True
+    retention_days: int = Field(default=30, ge=1, le=365)
+    summary_label: str = "Simulated disclosed workspace capture (sensitive areas redacted)"
+    is_simulated: bool = True
+
+
+@router.post("/activity/screenshots", status_code=201)
+def record_screenshot_event(
+    payload: ScreenshotCaptureIn,
+    user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Record a disclosed, retention-bound screenshot verification event after consent."""
+    import uuid
+    from datetime import timedelta
+    from ...core.database import now_utc
+
+    if payload.trigger_type not in ("configurable_interval", "review_trigger"):
+        raise HTTPException(status_code=422, detail="trigger_type must be configurable_interval or review_trigger")
+
+    consent = db.scalar(
+        select(AuthorizationRecord).where(
+            AuthorizationRecord.employee_id == user.id,
+            AuthorizationRecord.feature_name == "screenshot_verification",
+            AuthorizationRecord.authorized == True,  # noqa: E712
+        )
+    )
+    if not consent:
+        raise HTTPException(
+            status_code=403,
+            detail="Disclosed screenshot verification requires explicit employee authorization first.",
+        )
+
+    open_ws = db.scalar(select(WorkSession).where(WorkSession.employee_id == user.id, WorkSession.ended.is_(None)))
+    if not open_ws:
+        raise HTTPException(status_code=409, detail="Screenshots can only be captured during an active authorized work session.")
+
+    uid = payload.event_uid or f"scr-{uuid.uuid4()}"
+    now_dt = now_utc()
+    expires = (now_dt + timedelta(days=payload.retention_days)).isoformat()
+    ev = ScreenshotEvent(
+        event_uid=uid,
+        employee_id=user.id,
+        session_id=open_ws.id,
+        trigger_type=payload.trigger_type,
+        interval_minutes=payload.interval_minutes,
+        sensitive_redaction_applied=payload.sensitive_redaction_applied,
+        retention_days=payload.retention_days,
+        expires_at=expires,
+        is_simulated=payload.is_simulated,
+        summary_label=payload.summary_label[:200],
+        captured_at=now_dt.isoformat(),
+    )
+    db.add(ev)
+    db.flush()
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="screenshot_captured",
+        entity_type="screenshot_event",
+        entity_id=str(ev.id),
+        details={"trigger_type": ev.trigger_type, "retention_days": ev.retention_days, "redacted": ev.sensitive_redaction_applied},
+    )
+    db.commit()
+    return {
+        "id": ev.id,
+        "event_uid": ev.event_uid,
+        "trigger_type": ev.trigger_type,
+        "interval_minutes": ev.interval_minutes,
+        "sensitive_redaction_applied": ev.sensitive_redaction_applied,
+        "retention_days": ev.retention_days,
+        "expires_at": ev.expires_at,
+        "is_simulated": ev.is_simulated,
+        "captured_at": ev.captured_at,
+    }
+
+
+@router.get("/activity/screenshots")
+def list_screenshot_events(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    """List restricted-scope screenshot verification events and log an audit trail of access."""
+    ids = visible_employee_ids(db, user)
+    rows = list(
+        db.scalars(
+            select(ScreenshotEvent)
+            .where(ScreenshotEvent.employee_id.in_(ids))
+            .order_by(ScreenshotEvent.id.desc())
+            .limit(100)
+        )
+    )
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="screenshot_records_accessed",
+        entity_type="screenshot_event",
+        entity_id=f"count:{len(rows)}",
+        details={"role": user.role},
+    )
+    db.commit()
+    return {
+        "policy_note": "No continuous screen recording. Limited disclosed captures with sensitive-info redaction, defined retention, and access audit logging.",
+        "events": [
+            {
+                "id": r.id,
+                "employee_id": r.employee_id,
+                "trigger_type": r.trigger_type,
+                "interval_minutes": r.interval_minutes,
+                "sensitive_redaction_applied": r.sensitive_redaction_applied,
+                "retention_days": r.retention_days,
+                "expires_at": r.expires_at,
+                "is_simulated": r.is_simulated,
+                "summary_label": r.summary_label,
+                "captured_at": r.captured_at,
             }
             for r in rows
         ],
