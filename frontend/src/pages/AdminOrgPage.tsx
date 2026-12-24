@@ -18,6 +18,7 @@ export function AdminOrgPage({
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
   const [privacy, setPrivacy] = useState<any>(null);
+  const [monOpts, setMonOpts] = useState<any>(null);
   const [newEmp, setNewEmp] = useState({
     name: '',
     email: '',
@@ -30,16 +31,32 @@ export function AdminOrgPage({
 
   async function loadMeta() {
     try {
-      const [pol, priv] = await Promise.all([
+      const [pol, priv, opts] = await Promise.all([
         apiClient.get('/productivity/policies'),
         apiClient.get('/privacy/notice'),
+        apiClient.get('/privacy/monitoring-options'),
       ]);
       setPolicies(pol.data);
       setPrivacy(priv.data);
+      setMonOpts(opts.data);
       if (['ADMIN', 'MANAGEMENT'].includes(user?.role || '')) {
         const aud = await apiClient.get('/audit');
         setAuditLogs(aud.data);
       }
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function toggleWebcamConsent(authorized: boolean) {
+    try {
+      await apiClient.post('/privacy/consent', {
+        feature_name: 'webcam_attention',
+        authorized,
+        notice_version: privacy?.notice?.version || '1.0',
+      });
+      notify(`Optional webcam attention signals ${authorized ? 'authorized' : 'disabled'}`, 'success');
+      await loadMeta();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -173,10 +190,29 @@ export function AdminOrgPage({
 
         <Card title="Monitoring & Privacy Policy" subtitle="Transparent boundary & consent status">
           {privacy?.notice ? (
-            <div className="space-y-2 text-xs text-slate-700">
+            <div className="space-y-3 text-xs text-slate-700">
               <p className="font-semibold text-slate-900">{privacy.notice.title} (v{privacy.notice.version})</p>
               <p>{privacy.notice.content}</p>
-              <p className="text-slate-500">Optional Webcam & Screenshot features: Disabled by default (pending explicit authorization & legal review).</p>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">Optional Webcam Attention Signals (Disabled by Default)</p>
+                    <p className="text-slate-600">
+                      Face presence, visibility, approximate screen-facing gaze, and workstation absence only.
+                      No facial identity recognition, no emotion/mental-state inference, and no video recording. Supporting indicator only.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => toggleWebcamConsent(!monOpts?.webcam_attention?.enabled)}
+                    className={`rounded-lg px-3 py-1.5 font-semibold text-white ${
+                      monOpts?.webcam_attention?.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-blue-700 hover:bg-blue-800'
+                    }`}
+                  >
+                    {monOpts?.webcam_attention?.enabled ? 'Revoke Consent' : 'Authorize Simulated Signals'}
+                  </button>
+                </div>
+              </div>
+              <p className="text-slate-500">Screenshot Capture: Disabled by default (pending explicit assessment & authorization).</p>
             </div>
           ) : (
             <EmptyState message="Loading privacy notice..." />

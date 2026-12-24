@@ -284,3 +284,55 @@ def test_full_end_to_end_acceptance_scenario(client: TestClient):
     audit = client.get("/api/v1/audit", headers=_hdr(admin_tok))
     assert audit.status_code == 200
     assert len(audit.json()) > 0
+
+
+def test_optional_webcam_attention_consent_and_signals(client: TestClient):
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    # Ensure disabled by default
+    opts = client.get("/api/v1/privacy/monitoring-options", headers=_hdr(emp_tok)).json()
+    assert opts["webcam_attention"]["enabled"] is False
+    assert opts["webcam_attention"]["facial_recognition"] is False
+    assert opts["webcam_attention"]["emotion_detection"] is False
+    assert opts["webcam_attention"]["raw_video_retained"] is False
+
+    # Blocked without consent
+    blocked = client.post(
+        "/api/v1/activity/webcam-signals",
+        headers=_hdr(emp_tok),
+        json={"face_present": True, "face_visible": True, "screen_facing_gaze": True, "workstation_absent": False},
+    )
+    assert blocked.status_code == 403
+
+    # Start session & grant explicit consent
+    client.post("/api/v1/sessions/start", headers=_hdr(emp_tok))
+    consent = client.post(
+        "/api/v1/privacy/consent",
+        headers=_hdr(emp_tok),
+        json={"feature_name": "webcam_attention", "authorized": True, "notice_version": "1.0"},
+    )
+    assert consent.status_code == 200
+
+    rec = client.post(
+        "/api/v1/activity/webcam-signals",
+        headers=_hdr(emp_tok),
+        json={"face_present": True, "face_visible": True, "screen_facing_gaze": True, "workstation_absent": False, "is_simulated": True},
+    )
+    assert rec.status_code == 201
+    assert rec.json()["supporting_indicator_only"] is True
+
+    listed = client.get("/api/v1/activity/webcam-signals", headers=_hdr(emp_tok)).json()
+    assert len(listed["events"]) >= 1
+
+    # Revoke consent -> blocked again
+    client.post(
+        "/api/v1/privacy/consent",
+        headers=_hdr(emp_tok),
+        json={"feature_name": "webcam_attention", "authorized": False, "notice_version": "1.0"},
+    )
+    revoked = client.post(
+        "/api/v1/activity/webcam-signals",
+        headers=_hdr(emp_tok),
+        json={"face_present": True, "face_visible": True, "screen_facing_gaze": True, "workstation_absent": False},
+    )
+    assert revoked.status_code == 403
+    client.post("/api/v1/sessions/end", headers=_hdr(emp_tok))

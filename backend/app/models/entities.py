@@ -232,6 +232,24 @@ class ActivityEvent(Base):
     created_at: Mapped[str] = mapped_column(String(64), default="")
 
 
+class WebcamAttentionEvent(Base):
+    """Supporting-only presence/gaze signals; never stores video, identity, or emotion."""
+
+    __tablename__ = "webcam_attention_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_uid: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("work_sessions.id"), nullable=True)
+    face_present: Mapped[bool] = mapped_column(Boolean, default=True)
+    face_visible: Mapped[bool] = mapped_column(Boolean, default=True)
+    screen_facing_gaze: Mapped[bool] = mapped_column(Boolean, default=True)
+    workstation_absent: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
+    supporting_indicator_only: Mapped[bool] = mapped_column(Boolean, default=True)
+    recorded_at: Mapped[str] = mapped_column(String(64), default="")
+
+
 class ApplicationUsage(Base):
     __tablename__ = "application_usage"
 

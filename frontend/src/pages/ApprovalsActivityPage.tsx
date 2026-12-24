@@ -27,6 +27,8 @@ export function ApprovalsActivityPage({
   const [activityEvents, setActivityEvents] = useState<any[]>([]);
   const [appUsage, setAppUsage] = useState<any[]>([]);
   const [hourlyDist, setHourlyDist] = useState<any>(null);
+  const [webcamData, setWebcamData] = useState<any>(null);
+  const [webcamEnabled, setWebcamEnabled] = useState(false);
   const [activityDay, setActivityDay] = useState<string>(new Date().toISOString().slice(0, 10));
   const [form, setForm] = useState({
     request_type: 'Productive-time correction',
@@ -39,14 +41,34 @@ export function ApprovalsActivityPage({
 
   async function loadActivity() {
     try {
-      const [ev, apps, hd] = await Promise.all([
+      const [ev, apps, hd, cam, opts] = await Promise.all([
         apiClient.get('/activity/events'),
         apiClient.get('/applications'),
         apiClient.get(`/activity/hourly-distribution?day=${activityDay}`),
+        apiClient.get('/activity/webcam-signals'),
+        apiClient.get('/privacy/monitoring-options'),
       ]);
       setActivityEvents(ev.data);
       setAppUsage(apps.data);
       setHourlyDist(hd.data);
+      setWebcamData(cam.data);
+      setWebcamEnabled(Boolean(opts.data?.webcam_attention?.enabled));
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function sendSimulatedWebcam(present: boolean, gaze: boolean) {
+    try {
+      await apiClient.post('/activity/webcam-signals', {
+        face_present: present,
+        face_visible: present,
+        screen_facing_gaze: gaze,
+        workstation_absent: !present,
+        is_simulated: true,
+      });
+      notify('Simulated supporting webcam attention signal recorded', 'success');
+      await loadActivity();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -304,6 +326,57 @@ export function ApprovalsActivityPage({
           )}
         </Card>
       </div>
+
+      <Card
+        title="Optional Webcam Attention Signals (Supporting Indicator Only)"
+        subtitle={webcamData?.supporting_indicator_note || 'Disabled by default; no facial identity recognition, emotion inference, or raw video retention.'}
+        action={
+          <div className="flex items-center gap-2">
+            <Badge tone={webcamEnabled ? 'emerald' : 'slate'}>{webcamEnabled ? 'Consented (Simulated)' : 'Disabled by Default'}</Badge>
+            {webcamEnabled && ['EMPLOYEE', 'MANAGER'].includes(user?.role || '') && (
+              <>
+                <button onClick={() => sendSimulatedWebcam(true, true)} className="rounded bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800">
+                  Log Screen-Facing
+                </button>
+                <button onClick={() => sendSimulatedWebcam(false, false)} className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700">
+                  Log Workstation Absent
+                </button>
+              </>
+            )}
+          </div>
+        }
+      >
+        {webcamData?.events?.length ? (
+          <div className="max-h-52 overflow-auto text-xs">
+            <table className="w-full text-left">
+              <thead className="border-b border-slate-200 text-slate-500">
+                <tr>
+                  <th className="py-1.5">Timestamp (UTC)</th>
+                  <th className="py-1.5">Face Present</th>
+                  <th className="py-1.5">Face Visible</th>
+                  <th className="py-1.5">Screen-Facing Gaze</th>
+                  <th className="py-1.5">Workstation Absent</th>
+                  <th className="py-1.5">Mode</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {webcamData.events.slice(0, 20).map((w: any) => (
+                  <tr key={w.id}>
+                    <td className="py-1.5">{w.recorded_at.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="py-1.5">{w.face_present ? 'Yes' : 'No'}</td>
+                    <td className="py-1.5">{w.face_visible ? 'Yes' : 'No'}</td>
+                    <td className="py-1.5">{w.screen_facing_gaze ? 'Yes' : 'No'}</td>
+                    <td className="py-1.5">{w.workstation_absent ? 'Yes' : 'No'}</td>
+                    <td className="py-1.5"><Badge tone="slate">{w.is_simulated ? 'Simulated' : 'Hardware'}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState message={webcamEnabled ? 'No webcam attention signals recorded yet during an active session.' : 'Disabled by default. Authorize under Directory & Privacy to test simulated supporting signals.'} />
+        )}
+      </Card>
     </div>
   );
 }

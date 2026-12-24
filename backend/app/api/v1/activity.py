@@ -16,6 +16,7 @@ from ...models.entities import (
     DesktopDevice,
     Employee,
     PrivacyNotice,
+    WebcamAttentionEvent,
     WebsiteCategoryEvent,
     WorkSession,
 )
@@ -453,16 +454,23 @@ def record_consent(payload: ConsentIn, user: Employee = Depends(get_current_user
 
 
 @router.get("/privacy/monitoring-options")
-def monitoring_options(user: Employee = Depends(get_current_user)):
+def monitoring_options(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
     """Explicitly report optional webcam/screenshot status (disabled by default, simulated only)."""
+    webcam_auth = db.scalar(
+        select(AuthorizationRecord).where(
+            AuthorizationRecord.employee_id == user.id,
+            AuthorizationRecord.feature_name == "webcam_attention",
+        )
+    )
     return {
         "webcam_attention": {
-            "enabled": False,
-            "mode": "simulated_pending_authorization",
+            "enabled": bool(webcam_auth and webcam_auth.authorized),
+            "default_enabled": False,
+            "mode": "simulated_supporting_indicator",
             "facial_recognition": False,
             "emotion_detection": False,
             "raw_video_retained": False,
-            "note": "Disabled by default; requires explicit employee notice, consent, and legal/privacy review.",
+            "note": "Disabled by default; requires explicit employee notice and consent. Supporting indicator only — never triggers automatic penalties.",
         },
         "screenshot_verification": {
             "enabled": False,
@@ -471,4 +479,98 @@ def monitoring_options(user: Employee = Depends(get_current_user)):
             "retention_days": 30,
             "note": "Disabled by default; requires separate authorization and visible indicator.",
         },
+    }
+
+
+class WebcamSignalIn(BaseModel):
+    event_uid: str | None = None
+    face_present: bool = True
+    face_visible: bool = True
+    screen_facing_gaze: bool = True
+    workstation_absent: bool = False
+    is_simulated: bool = True
+
+
+@router.post("/activity/webcam-signals", status_code=201)
+def record_webcam_signal(
+    payload: WebcamSignalIn,
+    user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Record a supporting-only webcam attention signal after explicit employee consent."""
+    import uuid
+
+    consent = db.scalar(
+        select(AuthorizationRecord).where(
+            AuthorizationRecord.employee_id == user.id,
+            AuthorizationRecord.feature_name == "webcam_attention",
+            AuthorizationRecord.authorized == True,  # noqa: E712
+        )
+    )
+    if not consent:
+        raise HTTPException(
+            status_code=403,
+            detail="Optional webcam attention signals require explicit employee notice and consent first.",
+        )
+
+    open_ws = db.scalar(select(WorkSession).where(WorkSession.employee_id == user.id, WorkSession.ended.is_(None)))
+    if not open_ws:
+        raise HTTPException(status_code=409, detail="Webcam signals can only be recorded during an active authorized work session.")
+
+    uid = payload.event_uid or f"cam-{uuid.uuid4()}"
+    if db.scalar(select(WebcamAttentionEvent).where(WebcamAttentionEvent.event_uid == uid)):
+        return {"status": "duplicate", "event_uid": uid}
+
+    ev = WebcamAttentionEvent(
+        event_uid=uid,
+        employee_id=user.id,
+        session_id=open_ws.id,
+        face_present=payload.face_present,
+        face_visible=payload.face_visible,
+        screen_facing_gaze=payload.screen_facing_gaze,
+        workstation_absent=payload.workstation_absent,
+        is_simulated=payload.is_simulated,
+        supporting_indicator_only=True,
+        recorded_at=now_iso(),
+    )
+    db.add(ev)
+    db.commit()
+    return {
+        "id": ev.id,
+        "event_uid": ev.event_uid,
+        "face_present": ev.face_present,
+        "face_visible": ev.face_visible,
+        "screen_facing_gaze": ev.screen_facing_gaze,
+        "workstation_absent": ev.workstation_absent,
+        "supporting_indicator_only": True,
+        "recorded_at": ev.recorded_at,
+    }
+
+
+@router.get("/activity/webcam-signals")
+def list_webcam_signals(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = visible_employee_ids(db, user)
+    rows = list(
+        db.scalars(
+            select(WebcamAttentionEvent)
+            .where(WebcamAttentionEvent.employee_id.in_(ids))
+            .order_by(WebcamAttentionEvent.id.desc())
+            .limit(100)
+        )
+    )
+    return {
+        "supporting_indicator_note": "Gaze and face signals are supporting indicators only, never an independent basis for automatic productivity penalties. No video, facial identity, or emotion is stored.",
+        "events": [
+            {
+                "id": r.id,
+                "employee_id": r.employee_id,
+                "face_present": r.face_present,
+                "face_visible": r.face_visible,
+                "screen_facing_gaze": r.screen_facing_gaze,
+                "workstation_absent": r.workstation_absent,
+                "is_simulated": r.is_simulated,
+                "recorded_at": r.recorded_at,
+            }
+            for r in rows
+        ],
     }
