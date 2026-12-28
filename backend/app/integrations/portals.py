@@ -50,9 +50,10 @@ class ConfigurableExternalPortalAdapter(GenericSimulatedPortalAdapter):
         return "live" if live else "dummy"
 
     def _headers(self, key: str) -> dict[str, str]:
+        raw = key[7:].strip() if key.lower().startswith("bearer ") else key
         return {
-            "Authorization": f"Bearer {key}",
-            "X-API-Key": key,
+            "Authorization": f"Bearer {raw}",
+            "X-API-Key": raw,
             "Content-Type": "application/json",
         }
 
