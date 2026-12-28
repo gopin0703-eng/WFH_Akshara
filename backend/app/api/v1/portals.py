@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db
-from ...integrations.portals import PORTAL_ADAPTERS, get_portal_adapter
+from ...integrations.portals import PORTAL_ADAPTERS, ConfigurableExternalPortalAdapter, get_portal_adapter
 from ...models.entities import BusinessEvent, BusinessPortalRecord, Employee
 from ...security.rbac import get_current_user, visible_employee_ids
 
@@ -44,7 +44,13 @@ class LegacyPortalIn(BaseModel):
 @router.get("/portals/catalog")
 def portal_catalog(user: Employee = Depends(get_current_user)):
     return [
-        {"name": name, "simulated": adapter.is_simulated, "actions": getattr(adapter, "allowed_actions", [])}
+        {
+            "name": name,
+            "simulated": adapter.is_simulated,
+            "mode": adapter.mode if isinstance(adapter, ConfigurableExternalPortalAdapter) else "simulated",
+            "env_prefix": adapter.env_prefix if isinstance(adapter, ConfigurableExternalPortalAdapter) else None,
+            "actions": getattr(adapter, "allowed_actions", []),
+        }
         for name, adapter in PORTAL_ADAPTERS.items()
     ]
 
@@ -90,6 +96,10 @@ def create_portal_record(
         raise HTTPException(status_code=403, detail="Only employees and managers record portal transactions")
     adapter = get_portal_adapter(portal_name)
     ext_id = payload.external_id or f"{portal_name.lower().replace(' ', '-')}-{uuid.uuid4()}"
+    sync_info = {"mode": "simulated", "forwarded": False}
+    if isinstance(adapter, ConfigurableExternalPortalAdapter):
+        sync_info = adapter.push_record({**payload.model_dump(), "employee_email": user.email, "external_id": ext_id})
+
     rec, ev = adapter.ingest(
         db=db,
         employee_id=user.id,
@@ -106,8 +116,32 @@ def create_portal_record(
         "portal_name": rec.portal_name,
         "record_code": rec.record_code,
         "status": rec.status,
-        "simulated": True,
+        "simulated": sync_info.get("mode") != "live",
+        "sync_mode": sync_info.get("mode"),
     }
+
+
+@router.post("/portals/{portal_name}/sync")
+def sync_external_portal(
+    portal_name: str,
+    user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Pull and ingest records from the configured external API (or dummy API)."""
+    if user.role not in ("EMPLOYEE", "MANAGER", "ADMIN"):
+        raise HTTPException(status_code=403, detail="Not permitted")
+    adapter = get_portal_adapter(portal_name)
+    if not isinstance(adapter, ConfigurableExternalPortalAdapter):
+        raise HTTPException(status_code=422, detail=f"{portal_name} does not have an external API adapter")
+
+    pulled = adapter.pull_records(user.email)
+    ingested = 0
+    for item in pulled:
+        ext_id = str(item.get("external_id") or item.get("reference") or uuid.uuid4())
+        adapter.ingest(db=db, employee_id=user.id, external_id=ext_id, payload=item)
+        ingested += 1
+    db.commit()
+    return {"portal": portal_name, "mode": adapter.mode, "synced_count": ingested}
 
 
 @router.get("/business-events")

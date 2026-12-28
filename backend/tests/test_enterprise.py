@@ -420,3 +420,15 @@ def test_admin_controls_and_alert_routing(client: TestClient):
     eval_res = client.post("/api/v1/notifications/evaluate-alerts", headers=_hdr(admin_tok), json={})
     assert eval_res.status_code == 200
     assert eval_res.json()["notifications_created"] >= 1
+
+
+def test_external_portal_dummy_sync_and_catalog(client: TestClient):
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    cat = client.get("/api/v1/portals/catalog", headers=_hdr(emp_tok)).json()
+    by_name = {c["name"]: c for c in cat}
+    for pname in ("Workbook", "Caller ID", "Sale Point", "Sprint Board"):
+        assert by_name[pname]["mode"] == "dummy"
+        res = client.post(f"/api/v1/portals/{pname}/sync", headers=_hdr(emp_tok))
+        assert res.status_code == 200
+        assert res.json()["mode"] == "dummy"
+        assert res.json()["synced_count"] == 1

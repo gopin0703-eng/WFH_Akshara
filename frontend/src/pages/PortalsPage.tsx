@@ -19,6 +19,7 @@ export function PortalsPage() {
   const { user, notify } = useAuth();
   const [selectedPortal, setSelectedPortal] = useState(PORTAL_LIST[0].name);
   const [records, setRecords] = useState<any[]>([]);
+  const [catalog, setCatalog] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [form, setForm] = useState({
     action: PORTAL_LIST[0].actions[0],
@@ -32,8 +33,22 @@ export function PortalsPage() {
 
   async function loadRecords() {
     try {
-      const { data } = await apiClient.get('/portals/records');
-      setRecords(data);
+      const [recRes, catRes] = await Promise.all([
+        apiClient.get('/portals/records'),
+        apiClient.get('/portals/catalog'),
+      ]);
+      setRecords(recRes.data);
+      setCatalog(catRes.data);
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
+  async function syncExternalApi() {
+    try {
+      const { data } = await apiClient.post(`/portals/${encodeURIComponent(selectedPortal)}/sync`);
+      notify(`Synced ${data.synced_count} record(s) from ${selectedPortal} (${data.mode} API)`, 'success');
+      await loadRecords();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');
     }
@@ -44,6 +59,9 @@ export function PortalsPage() {
   }, []);
 
   const currentMeta = PORTAL_LIST.find((p) => p.name === selectedPortal) || PORTAL_LIST[0];
+  const currentCatalog = catalog.find((c) => c.name === selectedPortal);
+  const portalMode = currentCatalog?.mode || 'simulated';
+  const hasExternalAdapter = Boolean(currentCatalog?.env_prefix);
 
   async function submitRecord(e: React.FormEvent) {
     e.preventDefault();
@@ -83,9 +101,20 @@ export function PortalsPage() {
       </div>
 
       <Card
-        title={`${selectedPortal} — Simulated Company Integration`}
-        subtitle="Fictional business records stored in PostgreSQL and linked to employee contribution evidence. No external company APIs connected."
-        action={<Badge tone="amber">Simulated Portal</Badge>}
+        title={`${selectedPortal} — ${portalMode === 'live' ? 'Live Enterprise Integration' : portalMode === 'dummy' ? 'Dummy API Integration (Ready for Live Keys)' : 'Simulated Company Integration'}`}
+        subtitle="Business records stored in PostgreSQL and linked to employee contribution evidence."
+        action={
+          <div className="flex items-center gap-2">
+            <Badge tone={portalMode === 'live' ? 'emerald' : 'amber'}>
+              {portalMode === 'live' ? 'Live API' : portalMode === 'dummy' ? 'Dummy API' : 'Simulated Portal'}
+            </Badge>
+            {hasExternalAdapter && (
+              <button onClick={syncExternalApi} className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800">
+                Sync API
+              </button>
+            )}
+          </div>
+        }
       >
         {['EMPLOYEE', 'MANAGER'].includes(user?.role || '') && (
           <form onSubmit={submitRecord} className="mb-5 grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-6">
