@@ -49,20 +49,67 @@ class ConfigurableExternalPortalAdapter(GenericSimulatedPortalAdapter):
         _, _, live = self.get_config()
         return "live" if live else "dummy"
 
+    def _headers(self, key: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {key}",
+            "X-API-Key": key,
+            "Content-Type": "application/json",
+        }
+
+    def _normalize_items(self, data: object) -> list[dict]:
+        raw_list: list = []
+        if isinstance(data, list):
+            raw_list = data
+        elif isinstance(data, dict):
+            for k in ("records", "data", "items", "results", "teams", "leads", "calls", "sales", "tasks"):
+                if isinstance(data.get(k), list):
+                    raw_list = data[k]
+                    break
+            else:
+                raw_list = [data]
+
+        normalized: list[dict] = []
+        default_action = self.allowed_actions[0] if self.allowed_actions else "Sync"
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                continue
+            ext_id = str(item.get("external_id") or item.get("id") or item.get("_id") or item.get("code") or f"{self.env_prefix.lower()}-{idx}-{uuid.uuid4().hex[:6]}")
+            ref = str(item.get("reference") or item.get("record_code") or item.get("code") or item.get("id") or ext_id)[:100]
+            title = str(item.get("title") or item.get("name") or item.get("team_name") or item.get("description") or f"{self.portal_name} {ref}")[:200]
+            customer = str(item.get("customer_or_candidate") or item.get("customer") or item.get("client") or item.get("lead_name") or item.get("assignee") or "")[:150]
+            normalized.append(
+                {
+                    "external_id": ext_id,
+                    "action": "",
+                    "record_type": str(item.get("record_type") or item.get("action") or item.get("type") or default_action)[:60],
+                    "reference": ref,
+                    "title": title,
+                    "status": str(item.get("status") or "COMPLETED")[:40],
+                    "customer_or_candidate": customer,
+                    "amount": float(item.get("amount") or item.get("revenue") or 0.0),
+                    "duration_minutes": int(item.get("duration_minutes") or item.get("duration") or 0),
+                    "outcome": str(item.get("outcome") or "synced")[:120],
+                    "description": f"{self.portal_name}: {title}",
+                }
+            )
+        return normalized
+
     def push_record(self, payload: dict) -> dict:
         url, key, live = self.get_config()
         if not live:
             return {"mode": "dummy", "forwarded": False, "endpoint": url or "dummy://local"}
 
+        headers = self._headers(key)
         try:
-            resp = httpx.post(
-                f"{url}/records",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=10.0,
-            )
+            resp = httpx.post(url, headers=headers, json=payload, timeout=10.0)
+            if resp.status_code in (404, 405):
+                resp = httpx.post(f"{url}/records", headers=headers, json=payload, timeout=10.0)
+            if resp.status_code in (404, 405):
+                return {"mode": "live", "forwarded": False, "note": "Remote endpoint is read-only; stored locally"}
             resp.raise_for_status()
             return {"mode": "live", "forwarded": True, "status_code": resp.status_code}
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(status_code=502, detail=f"{self.portal_name} API sync failed ({exc.response.status_code})")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"{self.portal_name} API sync failed: {exc}")
 
@@ -81,16 +128,15 @@ class ConfigurableExternalPortalAdapter(GenericSimulatedPortalAdapter):
                 }
             ]
 
+        headers = self._headers(key)
         try:
-            resp = httpx.get(
-                f"{url}/records",
-                params={"employee_email": employee_email},
-                headers={"Authorization": f"Bearer {key}"},
-                timeout=10.0,
-            )
+            resp = httpx.get(url, params={"employee_email": employee_email}, headers=headers, timeout=15.0)
+            if resp.status_code in (404, 422):
+                resp = httpx.get(url, headers=headers, timeout=15.0)
+            if resp.status_code == 404:
+                resp = httpx.get(f"{url}/records", params={"employee_email": employee_email}, headers=headers, timeout=15.0)
             resp.raise_for_status()
-            data = resp.json()
-            return data if isinstance(data, list) else data.get("records", [])
+            return self._normalize_items(resp.json())
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"{self.portal_name} API pull failed: {exc}")
 
