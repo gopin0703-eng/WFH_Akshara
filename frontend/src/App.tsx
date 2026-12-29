@@ -25,7 +25,7 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import type { AnalyticsRow, ApprovalItem, DashboardData, NotificationItem, TaskItem } from './types';
 
 function WorkspaceShell() {
-  const { user, token, toasts, dismissToast, logout, notify } = useAuth();
+  const { user, token, toasts, sessionPopup, dismissSessionPopup, dismissToast, logout, notify } = useAuth();
   const [dash, setDash] = useState<DashboardData | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -187,7 +187,27 @@ function WorkspaceShell() {
     };
   }, [token, user, dash?.status]);
 
-  if (!user) return <LoginPage />;
+  if (!user) {
+    return (
+      <>
+        <LoginPage />
+        {sessionPopup && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl">
+              <h2 className="text-lg font-bold text-slate-900">{sessionPopup.title}</h2>
+              <p className="mt-2 text-sm text-slate-600">{sessionPopup.message}</p>
+              <button
+                onClick={dismissSessionPopup}
+                className="mt-5 w-full rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -280,6 +300,22 @@ function WorkspaceShell() {
           </Routes>
         </main>
       </div>
+
+      {/* Employee Login/Logout Pop-up */}
+      {sessionPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-2xl">
+            <h2 className="text-lg font-bold text-slate-900">{sessionPopup.title}</h2>
+            <p className="mt-2 text-sm text-slate-600">{sessionPopup.message}</p>
+            <button
+              onClick={dismissSessionPopup}
+              className="mt-5 w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast stack */}
       <div className="fixed bottom-4 right-4 z-50 space-y-2">

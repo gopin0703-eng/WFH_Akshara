@@ -8,10 +8,18 @@ interface Toast {
   type: 'success' | 'error' | 'info';
 }
 
+interface SessionPopup {
+  title: string;
+  message: string;
+  kind: 'login' | 'logout';
+}
+
 interface AuthContextValue {
   user: User | null;
   token: string | null;
   toasts: Toast[];
+  sessionPopup: SessionPopup | null;
+  dismissSessionPopup: () => void;
   notify: (message: string, type?: Toast['type']) => void;
   dismissToast: (id: number) => void;
   login: (email: string, password: string) => Promise<void>;
@@ -24,6 +32,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [sessionPopup, setSessionPopup] = useState<SessionPopup | null>(null);
+
+  function dismissSessionPopup() {
+    setSessionPopup(null);
+  }
 
   function notify(message: string, type: Toast['type'] = 'info') {
     const id = Date.now() + Math.random();
@@ -41,6 +54,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthToken(data.access_token);
       setToken(data.access_token);
       setUser(data.user);
+      if (data.user?.role === 'EMPLOYEE') {
+        setSessionPopup({
+          title: 'Logged In Successfully',
+          message: `Welcome, ${data.user.name}. You logged in at ${new Date().toLocaleTimeString()}.`,
+          kind: 'login',
+        });
+      }
       notify(`Signed in as ${data.user.name} (${data.user.role})`, 'success');
     } catch (err) {
       const msg = extractErrorMessage(err);
@@ -50,6 +70,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
+    const wasEmployee = user?.role === 'EMPLOYEE';
+    const empName = user?.name || 'Employee';
     try {
       if (token) await apiClient.post('/auth/logout');
     } catch {
@@ -58,11 +80,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthToken(null);
       setToken(null);
       setUser(null);
+      if (wasEmployee) {
+        setSessionPopup({
+          title: 'Logged Out Successfully',
+          message: `${empName}, you logged out at ${new Date().toLocaleTimeString()}.`,
+          kind: 'logout',
+        });
+      }
     }
   }
 
   return (
-    <AuthContext.Provider value={{ user, token, toasts, notify, dismissToast, login, logout }}>
+    <AuthContext.Provider value={{ user, token, toasts, sessionPopup, dismissSessionPopup, notify, dismissToast, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

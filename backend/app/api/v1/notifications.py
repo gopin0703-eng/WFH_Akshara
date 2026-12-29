@@ -26,10 +26,10 @@ from ...security.rbac import get_current_user, require_roles
 router = APIRouter(tags=["Notifications & Alerts"])
 
 DEFAULT_ALERT_RULES = {
-    "not_logged_in": ["MANAGER", "ADMIN"],
+    "not_logged_in": ["MANAGER", "MANAGEMENT", "ADMIN"],
     "agent_disconnected": ["EMPLOYEE", "ADMIN"],
     "prolonged_inactivity": ["EMPLOYEE", "MANAGER"],
-    "missing_daily_report": ["ADMIN"],
+    "missing_daily_report": ["ADMIN", "MANAGEMENT"],
     "missed_deadline": ["EMPLOYEE", "MANAGER"],
     "missed_followup": ["EMPLOYEE", "MANAGER"],
     "incomplete_workbook": ["EMPLOYEE", "MANAGER"],
@@ -58,6 +58,7 @@ def _route_alert(
     db: Session,
     emp: Employee,
     admins: list[Employee],
+    managements: list[Employee],
     rules: dict[str, list[str]],
     rule_key: str,
     title: str,
@@ -67,10 +68,13 @@ def _route_alert(
 ) -> int:
     targets: set[int] = set()
     roles = rules.get(rule_key, ["ADMIN"])
-    if "EMPLOYEE" in roles:
+    if "EMPLOYEE" in roles and rule_key != "not_logged_in":
         targets.add(emp.id)
     if "MANAGER" in roles and emp.manager_id:
         targets.add(emp.manager_id)
+    if "MANAGEMENT" in roles:
+        for mg in managements:
+            targets.add(mg.id)
     if "ADMIN" in roles:
         for adm in admins:
             targets.add(adm.id)
@@ -100,18 +104,22 @@ def list_notifications(user: Employee = Depends(get_current_user), db: Session =
         .order_by(Notification.id.desc())
         .limit(100)
     )
-    return [
-        {
-            "id": n.id,
-            "title": n.title,
-            "message": n.message,
-            "category": n.category,
-            "is_read": n.is_read,
-            "link_path": n.link_path,
-            "created_at": n.created_at,
-        }
-        for n in rows
-    ]
+    out = []
+    for n in rows:
+        if user.role == "EMPLOYEE" and n.title == "Employee Not Logged In":
+            continue
+        out.append(
+            {
+                "id": n.id,
+                "title": n.title,
+                "message": n.message,
+                "category": n.category,
+                "is_read": n.is_read,
+                "link_path": n.link_path,
+                "created_at": n.created_at,
+            }
+        )
+    return out
 
 
 @router.post("/notifications/{notification_id}/read")
@@ -172,6 +180,7 @@ def evaluate_alerts(
     rules = _get_rules(db)
     employees = list(db.scalars(select(Employee).where(Employee.active == True, Employee.role == "EMPLOYEE")))  # noqa: E712
     admins = list(db.scalars(select(Employee).where(Employee.active == True, Employee.role == "ADMIN")))  # noqa: E712
+    managements = list(db.scalars(select(Employee).where(Employee.active == True, Employee.role == "MANAGEMENT")))  # noqa: E712
 
     summary = {
         "not_logged_in": 0,
@@ -191,7 +200,7 @@ def evaluate_alerts(
         if not has_session:
             summary["not_logged_in"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "not_logged_in",
+                db, emp, admins, managements, rules, "not_logged_in",
                 "Employee Not Logged In",
                 f"{emp.name} has no recorded work session on {day}.",
                 "/attendance", ts,
@@ -206,7 +215,7 @@ def evaluate_alerts(
         if disconnected:
             summary["agent_disconnected"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "agent_disconnected",
+                db, emp, admins, managements, rules, "agent_disconnected",
                 "Monitoring Agent Disconnected",
                 f"Desktop agent for {emp.name} is disconnected.",
                 "/approvals", ts,
@@ -222,7 +231,7 @@ def evaluate_alerts(
         if prolonged:
             summary["prolonged_inactivity"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "prolonged_inactivity",
+                db, emp, admins, managements, rules, "prolonged_inactivity",
                 "Prolonged Unexplained Inactivity",
                 f"{emp.name} recorded 30+ minutes of continuous inactivity on {day}. Please review or submit clarification.",
                 "/approvals", ts,
@@ -234,7 +243,7 @@ def evaluate_alerts(
         if not has_report:
             summary["missing_daily_report"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "missing_daily_report",
+                db, emp, admins, managements, rules, "missing_daily_report",
                 "Missing Daily Report",
                 f"Daily report for {emp.name} on {day} has not been generated yet.",
                 "/reports", ts,
@@ -250,7 +259,7 @@ def evaluate_alerts(
         if overdue:
             summary["missed_deadline"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "missed_deadline",
+                db, emp, admins, managements, rules, "missed_deadline",
                 "Overdue Task / Missed Deadline",
                 f"{emp.name} has pending task(s) past due date {day}.",
                 "/tasks", ts,
@@ -266,7 +275,7 @@ def evaluate_alerts(
         if incomplete_wb:
             summary["incomplete_workbook"] += 1
             summary["notifications_created"] += _route_alert(
-                db, emp, admins, rules, "incomplete_workbook",
+                db, emp, admins, managements, rules, "incomplete_workbook",
                 "Incomplete Workbook / Follow-up Entry",
                 f"{emp.name} has open or incomplete Workbook/Caller ID follow-ups.",
                 "/portals", ts,

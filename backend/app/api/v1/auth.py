@@ -17,7 +17,7 @@ from ...core.security import (
     hash_token,
     verify_password,
 )
-from ...models.entities import Employee, RefreshToken
+from ...models.entities import Employee, Notification, RefreshToken
 from ...security.audit import record_audit
 from ...security.rate_limit import login_rate_limiter
 from ...security.rbac import get_current_user
@@ -98,6 +98,18 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     tokens = _issue_tokens(db, emp, response)
+    if emp.role == "EMPLOYEE":
+        db.add(
+            Notification(
+                employee_id=emp.id,
+                title="Logged In",
+                message=f"You logged in at {now_iso()[:19].replace('T', ' ')} UTC.",
+                category="info",
+                is_read=False,
+                link_path="/",
+                created_at=now_iso(),
+            )
+        )
     record_audit(db, actor_id=emp.id, action="login_success", entity_type="auth", entity_id=str(emp.id), ip_address=client_ip)
     db.commit()
     return tokens
@@ -143,6 +155,18 @@ def logout(
             stored.revoked = True
     for tok in db.scalars(select(RefreshToken).where(RefreshToken.employee_id == user.id, RefreshToken.revoked == False)):  # noqa: E712
         tok.revoked = True
+    if user.role == "EMPLOYEE":
+        db.add(
+            Notification(
+                employee_id=user.id,
+                title="Logged Out",
+                message=f"You logged out at {now_iso()[:19].replace('T', ' ')} UTC.",
+                category="info",
+                is_read=False,
+                link_path="/",
+                created_at=now_iso(),
+            )
+        )
     record_audit(db, actor_id=user.id, action="logout", entity_type="auth", entity_id=str(user.id))
     db.commit()
     response.delete_cookie(REFRESH_COOKIE_NAME)
