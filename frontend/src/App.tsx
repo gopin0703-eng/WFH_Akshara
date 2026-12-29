@@ -21,6 +21,7 @@ import { PortalsPage } from './pages/PortalsPage';
 import { ApprovalsActivityPage } from './pages/ApprovalsActivityPage';
 import { ReportsAnalyticsPage } from './pages/ReportsAnalyticsPage';
 import { AdminOrgPage } from './pages/AdminOrgPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import type { AnalyticsRow, ApprovalItem, DashboardData, NotificationItem, TaskItem } from './types';
 
 function WorkspaceShell() {
@@ -197,6 +198,7 @@ function WorkspaceShell() {
     { to: '/portals', label: 'Business Portals', icon: Globe },
     { to: '/approvals', label: 'Activity & Approvals', icon: FileCheck2 },
     { to: '/reports', label: 'Analytics & Reports', icon: BarChart3 },
+    { to: '/notifications', label: 'Notifications', icon: Bell },
     { to: '/organization', label: user.role === 'ADMIN' ? 'Admin Control Panel' : 'Directory & Privacy', icon: Settings },
   ];
 
@@ -253,7 +255,7 @@ function WorkspaceShell() {
             </p>
           </div>
           <div className="flex items-center gap-4">
-            <NavLink to="/organization" className="relative text-slate-600 hover:text-slate-900" title="Notifications">
+            <NavLink to="/notifications" className="relative text-slate-600 hover:text-slate-900" title="Notifications">
               <Bell className="h-5 w-5" />
               {unreadCount > 0 && (
                 <span className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white">
@@ -272,6 +274,7 @@ function WorkspaceShell() {
             <Route path="/portals" element={<PortalsPage />} />
             <Route path="/approvals" element={<ApprovalsActivityPage approvals={approvals} onRefresh={refresh} />} />
             <Route path="/reports" element={<ReportsAnalyticsPage day={day} onDayChange={setDay} analytics={analytics} onRefresh={refresh} />} />
+            <Route path="/notifications" element={<NotificationsPage notifications={notifications} onRefresh={refresh} />} />
             <Route path="/organization" element={<AdminOrgPage dash={dash} notifications={notifications} onRefresh={refresh} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
