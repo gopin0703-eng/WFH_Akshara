@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Badge, Card, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
@@ -21,6 +21,8 @@ export function PortalsPage() {
   const [records, setRecords] = useState<any[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
   const [search, setSearch] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const syncedThisVisit = useRef<Set<string>>(new Set());
   const [form, setForm] = useState({
     action: PORTAL_LIST[0].actions[0],
     reference: '',
@@ -44,16 +46,6 @@ export function PortalsPage() {
     }
   }
 
-  async function syncExternalApi() {
-    try {
-      const { data } = await apiClient.post(`/portals/${encodeURIComponent(selectedPortal)}/sync`);
-      notify(`Synced ${data.synced_count} record(s) from ${selectedPortal} (${data.mode} API)`, 'success');
-      await loadRecords();
-    } catch (err) {
-      notify(extractErrorMessage(err), 'error');
-    }
-  }
-
   useEffect(() => {
     loadRecords();
   }, []);
@@ -63,6 +55,17 @@ export function PortalsPage() {
   const portalMode = currentCatalog?.mode || 'simulated';
   const isPrivileged = ['ADMIN', 'MANAGEMENT', 'MANAGER'].includes(user?.role || '');
   const hasExternalAdapter = Boolean(currentCatalog?.env_prefix) && isPrivileged;
+
+  useEffect(() => {
+    if (!hasExternalAdapter || syncedThisVisit.current.has(selectedPortal)) return;
+    syncedThisVisit.current.add(selectedPortal);
+    setSyncing(true);
+    apiClient
+      .post(`/portals/${encodeURIComponent(selectedPortal)}/sync`)
+      .then(() => loadRecords())
+      .catch((err) => notify(extractErrorMessage(err), 'error'))
+      .finally(() => setSyncing(false));
+  }, [selectedPortal, hasExternalAdapter]);
 
   async function submitRecord(e: React.FormEvent) {
     e.preventDefault();
@@ -110,9 +113,7 @@ export function PortalsPage() {
               {portalMode === 'live' ? 'Live API' : portalMode === 'dummy' ? 'Dummy API' : 'Simulated Portal'}
             </Badge>
             {hasExternalAdapter && (
-              <button onClick={syncExternalApi} className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800">
-                Sync API
-              </button>
+              <Badge tone="blue">{syncing ? 'Auto-syncing...' : 'Auto-synced'}</Badge>
             )}
           </div>
         }
