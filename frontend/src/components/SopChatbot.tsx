@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MessageSquare, X, Send, BookOpen, ExternalLink } from 'lucide-react';
+import { MessageSquare, X, Send, BookOpen, ExternalLink, Download } from 'lucide-react';
 import { apiClient, extractErrorMessage } from '../services/api';
 
 interface Citation {
@@ -11,6 +11,8 @@ interface Citation {
   publishedAt: string;
   updatedAt: string;
   link_path: string;
+  external_slug?: string;
+  has_pdf?: boolean;
 }
 
 interface ChatMessage {
@@ -74,6 +76,25 @@ export function SopChatbot() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     askQuestion(input);
+  }
+
+  async function downloadExternalPdf(slug: string, title: string) {
+    try {
+      const res = await apiClient.get(`/sop-announcements/external-file/${encodeURIComponent(slug)}?download=true`, {
+        responseType: 'blob',
+      });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 2, role: 'assistant', text: `PDF download unavailable: ${extractErrorMessage(err)}` },
+      ]);
+    }
   }
 
   return (
@@ -206,6 +227,15 @@ export function SopChatbot() {
             </div>
             <p className="mt-3 text-sm leading-relaxed text-slate-700">{selectedDoc.content}</p>
             <div className="mt-5 flex justify-end gap-2">
+              {selectedDoc.has_pdf && selectedDoc.external_slug && (
+                <button
+                  onClick={() => downloadExternalPdf(selectedDoc.external_slug!, selectedDoc.title)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download PDF
+                </button>
+              )}
               {selectedDoc.link_path && (
                 <button
                   onClick={() => {

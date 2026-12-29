@@ -5,12 +5,17 @@ import os
 import re
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db, now_iso
+from ...integrations.akshara_docs import (
+    fetch_external_document_pdf,
+    get_external_akshara_docs,
+    get_external_akshara_status,
+)
 from ...models.entities import Employee, PrivacyNotice, SopAnnouncement
 from ...security.audit import record_audit
 from ...security.rbac import get_current_user, require_roles
@@ -173,6 +178,12 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
                 }
             )
 
+    # Merge cached live SOPs, Policies, Guidelines, FAQs, and Announcements from external API (server-side)
+    for ext in get_external_akshara_docs():
+        if category in ("SOP", "Announcement") and ext.get("category") != category:
+            continue
+        docs.append(ext)
+
     tokens = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 2]
     wants_latest = any(k in query.lower() for k in ("latest", "recent", "newest", "new", "announcement", "announcements"))
 
@@ -282,7 +293,7 @@ def list_sop_announcements(
     q = select(SopAnnouncement).order_by(SopAnnouncement.updated_at.desc())
     if category in ("SOP", "Announcement"):
         q = q.where(SopAnnouncement.category == category)
-    return [
+    items = [
         {
             "id": r.id,
             "title": r.title,
@@ -290,11 +301,46 @@ def list_sop_announcements(
             "content": r.content,
             "tags": [t.strip() for t in r.tags.split(",") if t.strip()],
             "link_path": r.link_path,
+            "external_slug": "",
+            "has_pdf": False,
             "publishedAt": r.published_at,
             "updatedAt": r.updated_at,
         }
         for r in db.scalars(q)
     ]
+    for ext in get_external_akshara_docs():
+        if category in ("SOP", "Announcement") and ext.get("category") != category:
+            continue
+        items.append(ext)
+    items.sort(key=lambda d: str(d.get("updatedAt") or ""), reverse=True)
+    return items
+
+
+@router.get("/sop-announcements/external-status")
+def external_sop_status(user: Employee = Depends(get_current_user)):
+    return get_external_akshara_status()
+
+
+@router.get("/sop-announcements/external-file/{doc_ref}")
+def proxy_external_sop_pdf(
+    doc_ref: str,
+    download: bool = False,
+    user: Employee = Depends(get_current_user),
+):
+    """Server-side PDF proxy so employees can open/download policy PDFs without exposing API keys."""
+    try:
+        content, content_type, disposition = fetch_external_document_pdf(doc_ref, download=download)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail="External document unavailable") from exc
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={"Content-Disposition": disposition},
+    )
 
 
 @router.post("/sop-announcements", status_code=201)
@@ -343,7 +389,9 @@ def chat_with_sops(
                 "content": m["content"],
                 "publishedAt": m["publishedAt"],
                 "updatedAt": m["updatedAt"],
-                "link_path": m["link_path"],
+                "link_path": m.get("link_path", ""),
+                "external_slug": m.get("external_slug", ""),
+                "has_pdf": bool(m.get("has_pdf", False)),
             }
             for m in matches[:3]
         ],

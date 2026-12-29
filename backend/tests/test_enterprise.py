@@ -462,3 +462,110 @@ def test_sop_announcements_chatbot_retrieval_and_recency(client: TestClient):
     ann_data = ann_res.json()
     assert len(ann_data["citations"]) >= 2
     assert ann_data["citations"][0]["updatedAt"] >= ann_data["citations"][1]["updatedAt"]
+
+
+def test_external_akshara_docs_integration_and_privacy_proxy(client: TestClient, monkeypatch):
+    from app.integrations import akshara_docs
+
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    akshara_docs.clear_akshara_docs_cache()
+    monkeypatch.setenv("AKSHARA_DOCS_API_BASE_URL", "https://example-internal.test/api/external")
+    monkeypatch.setenv("AKSHARA_DOCS_API_KEY", "test-key-only")
+
+    class FakeResp:
+        def __init__(self, status_code=200, json_data=None, content=b"", headers=None):
+            self.status_code = status_code
+            self._json = json_data or {}
+            self.content = content
+            self.headers = headers or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import httpx
+
+                req = httpx.Request("GET", "https://example-internal.test")
+                raise httpx.HTTPStatusError("err", request=req, response=httpx.Response(self.status_code, request=req))
+
+        def json(self):
+            return self._json
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            assert headers and headers.get("X-API-Key") == "test-key-only"
+            if "/documents?" in url:
+                return FakeResp(
+                    200,
+                    {
+                        "success": True,
+                        "data": [
+                            {
+                                "id": "doc-1",
+                                "slug": "posh-policy",
+                                "title": "Prevention of Sexual Harassment (POSH) Policy",
+                                "documentType": "POLICY",
+                                "content": "Zero tolerance policy for workplace harassment with Internal Complaints Committee process.",
+                                "publishedAt": "2026-12-28T09:00:00+00:00",
+                                "updatedAt": "2026-12-28T09:00:00+00:00",
+                            }
+                        ],
+                    },
+                )
+            if "/announcements?" in url:
+                return FakeResp(
+                    200,
+                    {
+                        "success": True,
+                        "data": [
+                            {
+                                "id": "ann-1",
+                                "title": "Townhall Q1 2027 Schedule",
+                                "content": "All hands townhall scheduled for January 5 at 4 PM IST.",
+                                "publishedAt": "2026-12-29T12:00:00+00:00",
+                                "updatedAt": "2026-12-29T12:00:00+00:00",
+                            }
+                        ],
+                    },
+                )
+            if "/faqs?" in url:
+                return FakeResp(200, {"success": True, "data": []})
+            if "/documents/posh-policy/file" in url:
+                return FakeResp(
+                    200,
+                    content=b"%PDF-1.4\n%fake-pdf",
+                    headers={"Content-Type": "application/pdf", "Content-Disposition": "attachment; filename=posh-policy.pdf"},
+                )
+            return FakeResp(404)
+
+    monkeypatch.setattr("app.integrations.akshara_docs.httpx.Client", FakeClient)
+
+    res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "Tell me about POSH policy", "category": "SOP"})
+    assert res.status_code == 200
+    data = res.json()
+    assert "POSH" in data["answer"] or "harassment" in data["answer"]
+    posh_cite = next(c for c in data["citations"] if "POSH" in c["title"])
+    assert posh_cite["has_pdf"] is True
+    assert posh_cite["external_slug"] == "posh-policy"
+
+    # Server-side PDF proxy works for authenticated employee without exposing API key
+    pdf_res = client.get("/api/v1/sop-announcements/external-file/posh-policy?download=true", headers=_hdr(emp_tok))
+    assert pdf_res.status_code == 200
+    assert pdf_res.content.startswith(b"%PDF-1.4")
+
+    # External status does not leak API key or URL
+    status_res = client.get("/api/v1/sop-announcements/external-status", headers=_hdr(emp_tok))
+    assert status_res.status_code == 200
+    assert status_res.json()["configured"] is True
+    assert status_res.json()["status"] == "connected"
+    assert "test-key-only" not in status_res.text
+    assert "example-internal.test" not in status_res.text
+
+    akshara_docs.clear_akshara_docs_cache()

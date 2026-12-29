@@ -47,6 +47,10 @@ class Settings:
     LLM_MODEL: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
 
+    AKSHARA_DOCS_API_BASE_URL: str | None = os.getenv("AKSHARA_DOCS_API_BASE_URL") or None
+    AKSHARA_DOCS_API_KEY: str | None = os.getenv("AKSHARA_DOCS_API_KEY") or None
+    AKSHARA_DOCS_CACHE_TTL_SEC: int = int(os.getenv("AKSHARA_DOCS_CACHE_TTL_SEC", "600"))
+
     LOGIN_RATE_LIMIT_MAX: int = int(os.getenv("LOGIN_RATE_LIMIT_MAX", "20"))
     LOGIN_RATE_LIMIT_WINDOW_SEC: int = int(os.getenv("LOGIN_RATE_LIMIT_WINDOW_SEC", "60"))
 
