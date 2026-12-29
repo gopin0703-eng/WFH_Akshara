@@ -61,7 +61,8 @@ export function PortalsPage() {
   const currentMeta = PORTAL_LIST.find((p) => p.name === selectedPortal) || PORTAL_LIST[0];
   const currentCatalog = catalog.find((c) => c.name === selectedPortal);
   const portalMode = currentCatalog?.mode || 'simulated';
-  const hasExternalAdapter = Boolean(currentCatalog?.env_prefix);
+  const isPrivileged = ['ADMIN', 'MANAGEMENT', 'MANAGER'].includes(user?.role || '');
+  const hasExternalAdapter = Boolean(currentCatalog?.env_prefix) && isPrivileged;
 
   async function submitRecord(e: React.FormEvent) {
     e.preventDefault();
@@ -169,7 +170,7 @@ export function PortalsPage() {
                   <th className="py-2">Code</th>
                   <th className="py-2">Type</th>
                   <th className="py-2">Title</th>
-                  <th className="py-2">Client / Candidate</th>
+                  {isPrivileged && <th className="py-2">Client / Candidate</th>}
                   <th className="py-2">Minutes</th>
                   <th className="py-2">Status</th>
                 </tr>
@@ -180,7 +181,7 @@ export function PortalsPage() {
                     <td className="py-2 font-mono font-semibold">{r.record_code}</td>
                     <td className="py-2">{r.record_type}</td>
                     <td className="py-2">{r.title}</td>
-                    <td className="py-2">{r.customer_or_candidate || '-'}</td>
+                    {isPrivileged && <td className="py-2">{r.customer_or_candidate || '-'}</td>}
                     <td className="py-2">{r.duration_minutes}</td>
                     <td className="py-2"><Badge tone="emerald">{r.status}</Badge></td>
                   </tr>
@@ -189,7 +190,13 @@ export function PortalsPage() {
             </table>
           </div>
         ) : (
-          <EmptyState message={`No records in ${selectedPortal} yet.`} />
+          <EmptyState
+            message={
+              !isPrivileged && selectedPortal === 'Workbook'
+                ? 'Client details in Workbook are restricted to Manager, Management, and Admin roles.'
+                : `No records in ${selectedPortal} yet.`
+            }
+          />
         )}
       </Card>
     </div>

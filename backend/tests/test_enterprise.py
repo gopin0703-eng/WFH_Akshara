@@ -424,11 +424,18 @@ def test_admin_controls_and_alert_routing(client: TestClient):
 
 def test_external_portal_dummy_sync_and_catalog(client: TestClient):
     emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    mgr_tok = _login(client, "manager@akshara.example")["access_token"]
     cat = client.get("/api/v1/portals/catalog", headers=_hdr(emp_tok)).json()
     by_name = {c["name"]: c for c in cat}
+
+    # Employee is blocked from syncing external client portals and cannot view Workbook client records
+    assert client.post("/api/v1/portals/Workbook/sync", headers=_hdr(emp_tok)).status_code == 403
+    emp_wb = client.get("/api/v1/portals/records?portal_name=Workbook", headers=_hdr(emp_tok)).json()
+    assert len(emp_wb) == 0
+
     for pname in ("Workbook", "Caller ID", "Sale Point", "Sprint Board"):
         assert by_name[pname]["mode"] == "dummy"
-        res = client.post(f"/api/v1/portals/{pname}/sync", headers=_hdr(emp_tok))
+        res = client.post(f"/api/v1/portals/{pname}/sync", headers=_hdr(mgr_tok))
         assert res.status_code == 200
         assert res.json()["mode"] == "dummy"
         assert res.json()["synced_count"] == 1

@@ -65,6 +65,9 @@ def list_portal_records(
     q = select(BusinessPortalRecord).where(BusinessPortalRecord.employee_id.in_(ids))
     if portal_name:
         q = q.where(BusinessPortalRecord.portal_name == portal_name)
+    if user.role == "EMPLOYEE":
+        # Client details in Workbook and external synced portals are restricted to Manager, Management, and Admin
+        q = q.where(BusinessPortalRecord.portal_name != "Workbook")
     rows = db.scalars(q.order_by(BusinessPortalRecord.id.desc()).limit(200))
     return [
         {
@@ -75,7 +78,7 @@ def list_portal_records(
             "record_code": r.record_code,
             "title": r.title,
             "status": r.status,
-            "customer_or_candidate": r.customer_or_candidate,
+            "customer_or_candidate": "" if user.role == "EMPLOYEE" else r.customer_or_candidate,
             "amount": r.amount,
             "duration_minutes": r.duration_minutes,
             "created_at": r.created_at,
@@ -127,9 +130,9 @@ def sync_external_portal(
     user: Employee = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Pull and ingest records from the configured external API (or dummy API)."""
-    if user.role not in ("EMPLOYEE", "MANAGER", "ADMIN"):
-        raise HTTPException(status_code=403, detail="Not permitted")
+    """Pull and ingest records from the configured external API (Manager, Management, and Admin only)."""
+    if user.role not in ("MANAGER", "MANAGEMENT", "ADMIN"):
+        raise HTTPException(status_code=403, detail="External portal client sync is restricted to Manager, Management, and Admin roles")
     adapter = get_portal_adapter(portal_name)
     if not isinstance(adapter, ConfigurableExternalPortalAdapter):
         raise HTTPException(status_code=422, detail=f"{portal_name} does not have an external API adapter")
