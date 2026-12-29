@@ -157,10 +157,9 @@ PORTAL_ADAPTERS: dict[str, BusinessPortalAdapter] = {
         ["Outgoing call", "Answered call", "Missed call", "Follow-up call"],
         "CALLER_ID",
     ),
-    "Sale Point": ConfigurableExternalPortalAdapter(
+    "Sale Point": GenericSimulatedPortalAdapter(
         "Sale Point",
         ["Sales entry", "Sale conversion", "Target update", "Pending entry"],
-        "SALE_POINT",
     ),
     "Employee Portal": GenericSimulatedPortalAdapter(
         "Employee Portal",

@@ -433,9 +433,14 @@ def test_external_portal_dummy_sync_and_catalog(client: TestClient):
     emp_wb = client.get("/api/v1/portals/records?portal_name=Workbook", headers=_hdr(emp_tok)).json()
     assert len(emp_wb) == 0
 
-    for pname in ("Workbook", "Caller ID", "Sale Point", "Sprint Board"):
+    assert by_name["Sale Point"]["mode"] == "simulated"
+    for pname in ("Workbook", "Caller ID", "Sprint Board"):
         assert by_name[pname]["mode"] == "dummy"
         res = client.post(f"/api/v1/portals/{pname}/sync", headers=_hdr(mgr_tok))
         assert res.status_code == 200
         assert res.json()["mode"] == "dummy"
         assert res.json()["synced_count"] == 1
+
+    # Sale Point for Manager includes Workbook entries
+    sp_records = client.get("/api/v1/portals/records?portal_name=Sale Point", headers=_hdr(mgr_tok)).json()
+    assert any(r.get("source_portal") == "Workbook" for r in sp_records)

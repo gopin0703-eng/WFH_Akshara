@@ -63,7 +63,9 @@ def list_portal_records(
 ):
     ids = visible_employee_ids(db, user)
     q = select(BusinessPortalRecord).where(BusinessPortalRecord.employee_id.in_(ids))
-    if portal_name:
+    if portal_name == "Sale Point" and user.role in ("MANAGER", "MANAGEMENT", "ADMIN"):
+        q = q.where(BusinessPortalRecord.portal_name.in_(["Sale Point", "Workbook"]))
+    elif portal_name:
         q = q.where(BusinessPortalRecord.portal_name == portal_name)
     if user.role == "EMPLOYEE":
         # Client details in Workbook and external synced portals are restricted to Manager, Management, and Admin
@@ -73,7 +75,8 @@ def list_portal_records(
         {
             "id": r.id,
             "employee_id": r.employee_id,
-            "portal_name": r.portal_name,
+            "portal_name": "Sale Point" if (portal_name == "Sale Point" and r.portal_name == "Workbook") else r.portal_name,
+            "source_portal": r.portal_name,
             "record_type": r.record_type,
             "record_code": r.record_code,
             "title": r.title,

@@ -33,10 +33,10 @@ export function PortalsPage() {
     outcome: 'completed',
   });
 
-  async function loadRecords() {
+  async function loadRecords(portal = selectedPortal) {
     try {
       const [recRes, catRes] = await Promise.all([
-        apiClient.get('/portals/records'),
+        apiClient.get(`/portals/records?portal_name=${encodeURIComponent(portal)}`),
         apiClient.get('/portals/catalog'),
       ]);
       setRecords(recRes.data);
@@ -47,8 +47,8 @@ export function PortalsPage() {
   }
 
   useEffect(() => {
-    loadRecords();
-  }, []);
+    loadRecords(selectedPortal);
+  }, [selectedPortal]);
 
   const currentMeta = PORTAL_LIST.find((p) => p.name === selectedPortal) || PORTAL_LIST[0];
   const currentCatalog = catalog.find((c) => c.name === selectedPortal);
