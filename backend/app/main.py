@@ -13,7 +13,9 @@ from .api.v1 import (
     approvals,
     attendance,
     auth,
+    chat,
     employees,
+    knowledge,
     notifications,
     portals,
     productivity,
@@ -75,6 +77,7 @@ def ready():
 
 for router_mod in (
     auth,
+    chat,
     employees,
     schedules,
     attendance,
@@ -85,7 +88,9 @@ for router_mod in (
     approvals,
     reports,
     notifications,
+    knowledge,
     admin,
+    chat,
 ):
     app.include_router(router_mod.router, prefix=settings.API_PREFIX)
 

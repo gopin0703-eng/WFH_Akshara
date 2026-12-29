@@ -269,6 +269,21 @@ class ScreenshotEvent(Base):
     captured_at: Mapped[str] = mapped_column(String(64), default="")
 
 
+class SopAnnouncement(Base):
+    """Indexed SOPs and Company Announcements for the AI Assistant."""
+
+    __tablename__ = "sop_announcements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), index=True)
+    category: Mapped[str] = mapped_column(String(40), index=True)  # 'SOP' or 'Announcement'
+    content: Mapped[str] = mapped_column(Text)
+    tags: Mapped[str] = mapped_column(String(300), default="")
+    link_path: Mapped[str] = mapped_column(String(200), default="")
+    published_at: Mapped[str] = mapped_column(String(64), index=True)
+    updated_at: Mapped[str] = mapped_column(String(64))
+
+
 class ApplicationUsage(Base):
     __tablename__ = "application_usage"
 
@@ -614,6 +629,26 @@ class SchedulerExecutionRecord(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[str] = mapped_column(String(64), default="")
     finished_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class KnowledgeDocument(Base):
+    """Uploaded or curated SOPs and company announcements for the Knowledge Assistant."""
+
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), index=True)
+    category: Mapped[str] = mapped_column(String(40), default="SOP", index=True)
+    source_type: Mapped[str] = mapped_column(String(30), default="markdown")
+    source_name: Mapped[str] = mapped_column(String(200), default="Manual Entry")
+    content: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[str] = mapped_column(String(250), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    published_at: Mapped[str] = mapped_column(String(64), default="", index=True)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[str] = mapped_column(String(64), default="")
 
 
 class DemoRecord(Base):

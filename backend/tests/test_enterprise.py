@@ -444,3 +444,21 @@ def test_external_portal_dummy_sync_and_catalog(client: TestClient):
     # Sale Point for Manager includes Workbook entries
     sp_records = client.get("/api/v1/portals/records?portal_name=Sale Point", headers=_hdr(mgr_tok)).json()
     assert any(r.get("source_portal") == "Workbook" for r in sp_records)
+
+
+def test_sop_announcements_chatbot_retrieval_and_recency(client: TestClient):
+    emp_tok = _login(client, "employee@akshara.example")["access_token"]
+
+    # 1. SOP query returns WFH Attendance SOP with citation
+    sop_res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What is the attendance WFH SOP and break allowance?", "category": "SOP"})
+    assert sop_res.status_code == 200
+    sop_data = sop_res.json()
+    assert "09:00" in sop_data["answer"] or "60-minute" in sop_data["answer"]
+    assert any(c["category"] == "SOP" for c in sop_data["citations"])
+
+    # 2. Latest announcements query ranks newest announcement first
+    ann_res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What are the latest announcements?", "category": "Announcement"})
+    assert ann_res.status_code == 200
+    ann_data = ann_res.json()
+    assert len(ann_data["citations"]) >= 2
+    assert ann_data["citations"][0]["updatedAt"] >= ann_data["citations"][1]["updatedAt"]
