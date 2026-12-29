@@ -11,6 +11,7 @@ from .models.entities import (
     Department,
     Employee,
     Holiday,
+    KnowledgeDocument,
     PrivacyNotice,
     Role,
     ScoringPolicy,
@@ -36,13 +37,74 @@ SCORING_WEIGHTS = {
 }
 
 
+def _seed_knowledge(db: Session, ts: str) -> None:
+    if db.scalar(select(KnowledgeDocument.id).limit(1)):
+        return
+    db.add_all(
+        [
+            KnowledgeDocument(
+                title="SOP: Remote Work Attendance, Breaks & Core Hours",
+                category="SOP",
+                source_type="seed",
+                source_name="Internal Communication Seed",
+                content=(
+                    "1. Core Working Hours: Standard IST shift runs 09:00 to 18:00 (Monday-Friday) with a 15-minute grace period.\n"
+                    "2. Session Logging: Employees must click 'Start Work Session' at shift start and 'End Session' at shift close.\n"
+                    "3. Break Allowance: Up to 60 minutes of scheduled break time per day. Use 'Take Break' and 'Resume Work' so net work minutes are calculated accurately.\n"
+                    "4. Time Corrections: Missed clock-ins or system outages can be submitted under Activity & Approvals for Manager review."
+                ),
+                summary="Standard IST shift hours, session logging rules, 60-minute break allowance, and time correction process.",
+                tags="wfh,attendance,breaks,core-hours,sop",
+                is_active=True,
+                published_at="2026-12-01",
+                created_at=ts,
+                updated_at=ts,
+            ),
+            KnowledgeDocument(
+                title="SOP: Business Portal & Workbook Record Logging",
+                category="SOP",
+                source_type="seed",
+                source_name="Internal Communication Seed",
+                content=(
+                    "1. Daily Updates: Sales, Operations, and Support teams should log completed transactions in Business Portals (ERP, Sale Point, Caller ID, Sprint Board).\n"
+                    "2. Evidence Provenance: Every portal record is linked to your work session and contributes to department-weighted productivity scores.\n"
+                    "3. Client Confidentiality: Customer and client contact details in Workbook are restricted to Manager, Management, and Admin roles."
+                ),
+                summary="Guidelines for logging daily transactions in Business Portals and protecting client confidentiality.",
+                tags="workbook,portals,erp,salepoint,sop",
+                is_active=True,
+                published_at="2026-12-10",
+                created_at=ts,
+                updated_at=ts,
+            ),
+            KnowledgeDocument(
+                title="Announcement: Q4 Holiday Schedule & Year-End Release Freeze",
+                category="ANNOUNCEMENT",
+                source_type="seed",
+                source_name="Internal Communication Seed",
+                content=(
+                    "Effective December 24 through January 2, Engineering will observe a production release freeze except for P1 hotfixes approved by Management. "
+                    "Support teams will follow the published holiday roster. Please ensure all sprint deliverables and time correction requests are submitted before Friday 17:00 IST."
+                ),
+                summary="Year-end production release freeze (Dec 24 - Jan 2) and deadline for sprint deliverables and time corrections.",
+                tags="announcement,holiday,release-freeze,q4",
+                is_active=True,
+                published_at="2026-12-23",
+                created_at=ts,
+                updated_at=ts,
+            ),
+        ]
+    )
+    db.commit()
+
+
 def seed() -> None:
     """Seed core organization, schedules, policies, and 50+ fictional demo accounts."""
     with Session(engine) as db:
+        ts = now_iso()
+        _seed_knowledge(db, ts)
         if db.scalar(select(Employee.id).limit(1)):
             return
-
-        ts = now_iso()
 
         # 1. Roles
         for rname, rdesc in [
