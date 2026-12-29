@@ -188,43 +188,8 @@ def _chunk_text(text: str, chunk_size: int = 700, overlap: int = 120) -> list[st
 
 
 def _build_corpus(db: Session, category: str) -> list[dict]:
-    _ensure_seeded(db)
-    q = select(SopAnnouncement)
-    if category in ("SOP", "Announcement"):
-        q = q.where(SopAnnouncement.category == category)
-    rows = list(db.scalars(q))
-
-    docs: list[dict] = [
-        {
-            "id": r.id,
-            "title": r.title,
-            "category": r.category,
-            "content": r.content,
-            "tags": [t.strip() for t in r.tags.split(",") if t.strip()],
-            "link_path": r.link_path,
-            "publishedAt": r.published_at,
-            "updatedAt": r.updated_at,
-            "source": "local_db",
-        }
-        for r in rows
-    ]
-    if category in ("All", "SOP"):
-        notice = db.scalar(select(PrivacyNotice).where(PrivacyNotice.is_active == True).order_by(PrivacyNotice.id.desc()))  # noqa: E712
-        if notice:
-            docs.append(
-                {
-                    "id": 10000 + notice.id,
-                    "title": f"{notice.title} (v{notice.version})",
-                    "category": "SOP",
-                    "content": notice.content,
-                    "tags": ["privacy", "notice", "monitoring", "consent"],
-                    "link_path": "/organization",
-                    "publishedAt": notice.created_at or notice.effective_date,
-                    "updatedAt": notice.created_at or notice.effective_date,
-                    "source": "local_db",
-                }
-            )
-
+    """Load documents strictly from the Internal Communication Portal API (no local Work Intelligence docs)."""
+    docs: list[dict] = []
     for ext in get_external_akshara_docs():
         if category in ("SOP", "Announcement") and ext.get("category") != category:
             continue
@@ -423,29 +388,11 @@ def list_sop_announcements(
     user: Employee = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _ensure_seeded(db)
-    q = select(SopAnnouncement).order_by(SopAnnouncement.updated_at.desc())
-    if category in ("SOP", "Announcement"):
-        q = q.where(SopAnnouncement.category == category)
     items = [
-        {
-            "id": r.id,
-            "title": r.title,
-            "category": r.category,
-            "content": r.content,
-            "tags": [t.strip() for t in r.tags.split(",") if t.strip()],
-            "link_path": r.link_path,
-            "external_slug": "",
-            "has_pdf": False,
-            "publishedAt": r.published_at,
-            "updatedAt": r.updated_at,
-        }
-        for r in db.scalars(q)
+        ext
+        for ext in get_external_akshara_docs()
+        if category not in ("SOP", "Announcement") or ext.get("category") == category
     ]
-    for ext in get_external_akshara_docs():
-        if category in ("SOP", "Announcement") and ext.get("category") != category:
-            continue
-        items.append(ext)
     items.sort(key=lambda d: str(d.get("updatedAt") or ""), reverse=True)
     return items
 
@@ -511,8 +458,21 @@ def chat_with_sops(
     if payload.category not in ("All", "SOP", "Announcement"):
         raise HTTPException(status_code=422, detail="Category must be All, SOP, or Announcement")
     matches = retrieve_documents(db, payload.query, payload.category, top_k=5)
-    answer, engine = _synthesize_with_llm(payload.query, matches)
     ext_status = get_external_akshara_status()
+    if not matches:
+        if ext_status["status"] == "upstream_error_503":
+            answer = (
+                "The Internal Communication Portal API is currently returning 503 (EXTERNAL_API_KEY is not yet configured "
+                "and deployed on the Internal Communication Portal). Once enabled, I will answer directly from your portal "
+                "documents such as HR policies, leave policy, POSH policy, and holiday calendar."
+            )
+        elif ext_status["status"] == "unconfigured":
+            answer = "The Internal Communication Portal API is not configured on the backend server yet."
+        else:
+            answer = "I couldn't find any matching documents in the Internal Communication Portal for that question."
+        engine = "rag_unavailable"
+    else:
+        answer, engine = _synthesize_with_llm(payload.query, matches)
     return {
         "answer": answer,
         "engine": engine,

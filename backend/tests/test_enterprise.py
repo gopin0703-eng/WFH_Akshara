@@ -446,17 +446,67 @@ def test_external_portal_dummy_sync_and_catalog(client: TestClient):
     assert any(r.get("source_portal") == "Workbook" for r in sp_records)
 
 
-def test_sop_announcements_chatbot_retrieval_and_recency(client: TestClient):
+def test_sop_announcements_chatbot_retrieval_and_recency(client: TestClient, monkeypatch):
+    from app.integrations import akshara_docs
+
     emp_tok = _login(client, "employee@akshara.example")["access_token"]
+    akshara_docs.clear_akshara_docs_cache()
+    monkeypatch.delenv("AKSHARA_DOCS_API_BASE_URL", raising=False)
+    monkeypatch.delenv("AKSHARA_DOCS_API_KEY", raising=False)
 
-    # 1. SOP query returns WFH Attendance SOP with citation
-    sop_res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What is the attendance WFH SOP and break allowance?", "category": "SOP"})
+    # 1. When external portal is unconfigured, Work Intelligence internal SOPs must NOT be used
+    unconf = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What is the attendance WFH SOP?", "category": "SOP"})
+    assert unconf.status_code == 200
+    assert "WFH Attendance & Work Session SOP" not in unconf.json()["answer"]
+    assert unconf.json()["citations"] == []
+
+    # 2. When external portal docs are available, RAG answers from them and ranks newest announcements first
+    monkeypatch.setattr(
+        "app.api.v1.chat.get_external_akshara_docs",
+        lambda: [
+            {
+                "id": 500001,
+                "title": "Akshara Holiday Calendar - 2026",
+                "category": "SOP",
+                "content": "Total Holidays: 8 per year. 6 Fixed Holidays (Republic Day 26 Jan, May Day 01 May, Independence Day 15 Aug, Gandhi Jayanti 02 Oct, Diwali 09 Nov, Christmas 25 Dec) and 2 Flexi Holidays for Employees.",
+                "tags": ["holiday", "calendar", "external"],
+                "link_path": "",
+                "external_slug": "holiday-calendar-2026",
+                "has_pdf": True,
+                "publishedAt": "2026-12-01T09:00:00+00:00",
+                "updatedAt": "2026-12-01T09:00:00+00:00",
+            },
+            {
+                "id": 500002,
+                "title": "Older Portal Notice",
+                "category": "Announcement",
+                "content": "Older announcement from November.",
+                "tags": ["announcement", "external"],
+                "link_path": "",
+                "external_slug": "",
+                "has_pdf": False,
+                "publishedAt": "2026-11-10T09:00:00+00:00",
+                "updatedAt": "2026-11-10T09:00:00+00:00",
+            },
+            {
+                "id": 500003,
+                "title": "Latest Portal Leave & Holiday Update",
+                "category": "Announcement",
+                "content": "Employees can choose 2 Flexi Holidays starting Jan 2026.",
+                "tags": ["announcement", "latest", "external"],
+                "link_path": "",
+                "external_slug": "",
+                "has_pdf": False,
+                "publishedAt": "2026-12-29T09:00:00+00:00",
+                "updatedAt": "2026-12-29T09:00:00+00:00",
+            },
+        ],
+    )
+
+    sop_res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What is the holiday calendar for 2026?", "category": "SOP"})
     assert sop_res.status_code == 200
-    sop_data = sop_res.json()
-    assert "09:00" in sop_data["answer"] or "60-minute" in sop_data["answer"]
-    assert any(c["category"] == "SOP" for c in sop_data["citations"])
+    assert "8 per year" in sop_res.json()["answer"] or "Flexi Holidays" in sop_res.json()["answer"]
 
-    # 2. Latest announcements query ranks newest announcement first
     ann_res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "What are the latest announcements?", "category": "Announcement"})
     assert ann_res.status_code == 200
     ann_data = ann_res.json()
