@@ -324,8 +324,10 @@ def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
         )
     context_block = "\n\n".join(context_lines)
     system_prompt = (
-        "You are the Akshara SOP & Announcements RAG Assistant. Answer ONLY using the retrieved document passages below. "
-        "Cite the exact document title and date in your answer. If the answer is not in the passages, say so."
+        "You are the Akshara HR, SOP & Announcements Assistant. Reply like a helpful, natural chatbot. "
+        "Summarize the relevant policy or SOP details clearly in plain conversational text (use simple bullet points '• ' for rules, leave counts, or steps, and avoid markdown '**' asterisks or URLs). "
+        "Answer ONLY using the retrieved document passages below, and end with a short plain-text line: 'Source: <Title> (<Date>)'. "
+        "If the answer is not in the passages, say so clearly."
     )
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -370,16 +372,48 @@ def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
         except Exception:
             pass
 
-    # Deterministic extractive RAG fallback
+    # Deterministic extractive RAG summarizer (clean conversational reply, no markdown/links)
     if not matches:
-        return "No matching SOPs or announcements were found for your question.", "rag_extractive"
+        return "I couldn't find any matching company policies, SOPs, or announcements for that question.", "rag_extractive"
 
     top = matches[0]
-    top_excerpt = top.get("matched_excerpt") or top["content"]
-    other = matches[1] if len(matches) > 1 else None
-    answer = f"Based on **{top['title']}** ({top['category']}, {top['updatedAt'][:10]}): {top_excerpt}"
-    if other:
-        answer += f"\n\nRelated: **{other['title']}** ({other['category']}, {other['updatedAt'][:10]})."
+    query_tokens = set(_tokenize(query))
+
+    # Collect candidate sentences from top 2 matching passages
+    candidate_sentences: list[tuple[float, int, str]] = []
+    seen_sent: set[str] = set()
+    for doc_idx, m in enumerate(matches[:2]):
+        raw_text = str(m.get("matched_excerpt") or m.get("content") or "")
+        # Only include second doc if it has meaningful overlap with the query
+        if doc_idx == 1 and query_tokens:
+            doc_tokens = set(_tokenize(f"{m['title']} {raw_text}"))
+            if len(query_tokens & doc_tokens) == 0:
+                continue
+        parts = re.split(r"(?<=[.!?])\s+|\n+", raw_text)
+        for s_idx, sent in enumerate(parts):
+            clean = re.sub(r"\s+", " ", sent).strip()
+            if len(clean) < 20 or clean.lower() in seen_sent:
+                continue
+            seen_sent.add(clean.lower())
+            s_tokens = set(_tokenize(clean))
+            overlap = len(query_tokens & s_tokens) if query_tokens else 1
+            score = overlap * 3.0 + (1.0 if doc_idx == 0 else 0.0) - (s_idx * 0.05)
+            candidate_sentences.append((score, doc_idx * 100 + s_idx, clean))
+
+    candidate_sentences.sort(key=lambda x: x[0], reverse=True)
+    chosen = sorted(candidate_sentences[:4], key=lambda x: x[1])
+
+    if chosen:
+        if len(chosen) == 1:
+            body = chosen[0][2]
+        else:
+            bullets = "\n".join(f"• {c[2]}" for c in chosen)
+            body = f"Here is a summary from {top['title']}:\n\n{bullets}"
+    else:
+        body = str(top.get("matched_excerpt") or top.get("content") or "")
+
+    source_date = str(top.get("updatedAt") or top.get("publishedAt") or "")[:10]
+    answer = f"{body}\n\nSource: {top['title']} ({source_date})"
     return answer, "rag_extractive"
 
 
