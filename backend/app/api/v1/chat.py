@@ -1,8 +1,10 @@
 """SOP & Announcements retrieval, optional LLM synthesis, and keyword fallback."""
 from __future__ import annotations
 
+import math
 import os
 import re
+from collections import Counter
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -140,15 +142,58 @@ class ChatQueryIn(BaseModel):
     category: str = "All"  # 'All', 'SOP', 'Announcement'
 
 
-def retrieve_documents(db: Session, query: str, category: str = "All", top_k: int = 5) -> list[dict]:
-    """Retrieve and rank SOPs & Announcements by keyword overlap + recency boost."""
+STOPWORDS = {
+    "the", "and", "for", "are", "with", "that", "this", "from", "what", "how",
+    "when", "where", "which", "who", "can", "does", "show", "tell", "about",
+    "all", "our", "your", "you", "have", "has", "will", "not", "into", "any",
+}
+
+
+def _tokenize(text: str) -> list[str]:
+    return [
+        w for w in re.findall(r"[a-z0-9]+", text.lower())
+        if len(w) >= 2 and w not in STOPWORDS
+    ]
+
+
+def _chunk_text(text: str, chunk_size: int = 700, overlap: int = 120) -> list[str]:
+    """Split long document or PDF text into overlapping passage chunks for RAG."""
+    cleaned = re.sub(r"\n{3,}", "\n\n", text.strip())
+    if not cleaned:
+        return []
+    if len(cleaned) <= chunk_size:
+        return [cleaned]
+
+    chunks: list[str] = []
+    start = 0
+    n = len(cleaned)
+    while start < n:
+        end = min(n, start + chunk_size)
+        if end < n:
+            # Prefer breaking on paragraph or sentence boundary
+            split_at = max(
+                cleaned.rfind("\n\n", start + chunk_size // 2, end),
+                cleaned.rfind(". ", start + chunk_size // 2, end),
+                cleaned.rfind(" ", start + chunk_size // 2, end),
+            )
+            if split_at > start:
+                end = split_at + 1
+        chunk = cleaned[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end >= n:
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
+
+
+def _build_corpus(db: Session, category: str) -> list[dict]:
     _ensure_seeded(db)
     q = select(SopAnnouncement)
     if category in ("SOP", "Announcement"):
         q = q.where(SopAnnouncement.category == category)
     rows = list(db.scalars(q))
 
-    # Also include active PrivacyNotice if category is All or SOP
     docs: list[dict] = [
         {
             "id": r.id,
@@ -159,6 +204,7 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
             "link_path": r.link_path,
             "publishedAt": r.published_at,
             "updatedAt": r.updated_at,
+            "source": "local_db",
         }
         for r in rows
     ]
@@ -175,58 +221,111 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
                     "link_path": "/organization",
                     "publishedAt": notice.created_at or notice.effective_date,
                     "updatedAt": notice.created_at or notice.effective_date,
+                    "source": "local_db",
                 }
             )
 
-    # Merge cached live SOPs, Policies, Guidelines, FAQs, and Announcements from external API (server-side)
     for ext in get_external_akshara_docs():
         if category in ("SOP", "Announcement") and ext.get("category") != category:
             continue
         docs.append(ext)
 
-    tokens = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 2]
+    return docs
+
+
+def retrieve_documents(db: Session, query: str, category: str = "All", top_k: int = 5) -> list[dict]:
+    """RAG retrieval: chunk documents, score with BM25/TF-IDF + recency boost, return top passages."""
+    docs = _build_corpus(db, category)
+    if not docs:
+        return []
+
+    tokens = _tokenize(query)
     wants_latest = any(k in query.lower() for k in ("latest", "recent", "newest", "new", "announcement", "announcements"))
 
-    # Sort by updatedAt descending first so recency order is deterministic
-    docs.sort(key=lambda d: d["updatedAt"], reverse=True)
+    docs.sort(key=lambda d: str(d.get("updatedAt") or ""), reverse=True)
     recency_rank = {d["id"]: max(0.0, (len(docs) - idx) * 1.5) for idx, d in enumerate(docs)}
 
-    scored: list[tuple[float, dict]] = []
+    # Build chunk index
+    chunks: list[dict] = []
     for d in docs:
+        doc_chunks = _chunk_text(str(d.get("content") or "")) or [str(d.get("title") or "")]
+        for idx, ch in enumerate(doc_chunks):
+            ch_tokens = _tokenize(f"{d['title']} {' '.join(d.get('tags', []))} {ch}")
+            chunks.append(
+                {
+                    "doc": d,
+                    "chunk_index": idx,
+                    "total_chunks": len(doc_chunks),
+                    "chunk_text": ch,
+                    "tf": Counter(ch_tokens),
+                    "length": max(1, len(ch_tokens)),
+                }
+            )
+
+    total_chunks = max(1, len(chunks))
+    avg_len = sum(c["length"] for c in chunks) / total_chunks
+    df: Counter[str] = Counter()
+    for c in chunks:
+        for t in set(c["tf"].keys()):
+            df[t] += 1
+
+    # Score each chunk using BM25 + metadata + recency
+    k1, b = 1.5, 0.75
+    best_per_doc: dict[int, tuple[float, dict]] = {}
+    for c in chunks:
+        d = c["doc"]
         title_l = d["title"].lower()
-        tags_l = " ".join(d["tags"]).lower()
-        content_l = d["content"].lower()
-        score = 0.0
+        tags_l = " ".join(d.get("tags", [])).lower()
+        bm25 = 0.0
         for tok in tokens:
+            freq = c["tf"].get(tok, 0)
+            if freq > 0:
+                idf = math.log(1.0 + (total_chunks - df[tok] + 0.5) / (df[tok] + 0.5))
+                denom = freq + k1 * (1.0 - b + b * (c["length"] / avg_len))
+                bm25 += idf * ((freq * (k1 + 1.0)) / denom)
             if tok in title_l:
-                score += 4.0
+                bm25 += 3.0
             if tok in tags_l:
-                score += 2.5
-            if tok in content_l:
-                score += 1.0
+                bm25 += 1.5
+
+        score = bm25
         if wants_latest:
             if d["category"] == "Announcement":
                 score += 3.0
             score += recency_rank[d["id"]]
         else:
             score += recency_rank[d["id"]] * 0.15
-        scored.append((score, d))
 
-    scored.sort(key=lambda pair: (pair[0], pair[1]["updatedAt"]), reverse=True)
-    return [d for _, d in scored[:top_k]]
+        prev = best_per_doc.get(d["id"])
+        if prev is None or score > prev[0]:
+            enriched = dict(d)
+            enriched["matched_excerpt"] = c["chunk_text"]
+            enriched["chunk_index"] = c["chunk_index"] + 1
+            enriched["total_chunks"] = c["total_chunks"]
+            enriched["rag_chunks_searched"] = total_chunks
+            enriched["rag_docs_indexed"] = len(docs)
+            best_per_doc[d["id"]] = (score, enriched)
+
+    ranked = sorted(
+        best_per_doc.values(),
+        key=lambda pair: (pair[0], str(pair[1].get("updatedAt") or "")),
+        reverse=True,
+    )
+    return [item for _, item in ranked[:top_k]]
 
 
 def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
-    """Use Gemini or OpenAI if configured; otherwise deterministic snippet synthesis."""
+    """Use Gemini or OpenAI over retrieved RAG passages; otherwise extractive RAG fallback."""
     context_lines = []
     for m in matches:
+        excerpt = m.get("matched_excerpt") or m["content"]
         context_lines.append(
-            f"[{m['category']}] {m['title']} (Updated: {m['updatedAt'][:10]})\n{m['content']}"
+            f"[{m['category']}] {m['title']} (Updated: {m['updatedAt'][:10]}, Passage {m.get('chunk_index', 1)}/{m.get('total_chunks', 1)})\n{excerpt}"
         )
     context_block = "\n\n".join(context_lines)
     system_prompt = (
-        "You are the Akshara SOP & Announcements Assistant. Answer ONLY using the provided documents below. "
-        "Cite the exact document title and date in your answer. If the answer is not in the documents, say so."
+        "You are the Akshara SOP & Announcements RAG Assistant. Answer ONLY using the retrieved document passages below. "
+        "Cite the exact document title and date in your answer. If the answer is not in the passages, say so."
     )
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -271,16 +370,17 @@ def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
         except Exception:
             pass
 
-    # Deterministic keyword/snippet fallback
+    # Deterministic extractive RAG fallback
     if not matches:
-        return "No matching SOPs or announcements were found for your question.", "keyword_fallback"
+        return "No matching SOPs or announcements were found for your question.", "rag_extractive"
 
     top = matches[0]
+    top_excerpt = top.get("matched_excerpt") or top["content"]
     other = matches[1] if len(matches) > 1 else None
-    answer = f"Based on **{top['title']}** ({top['category']}, {top['updatedAt'][:10]}): {top['content']}"
+    answer = f"Based on **{top['title']}** ({top['category']}, {top['updatedAt'][:10]}): {top_excerpt}"
     if other:
         answer += f"\n\nRelated: **{other['title']}** ({other['category']}, {other['updatedAt'][:10]})."
-    return answer, "keyword_fallback"
+    return answer, "rag_extractive"
 
 
 @router.get("/sop-announcements")
@@ -378,15 +478,21 @@ def chat_with_sops(
         raise HTTPException(status_code=422, detail="Category must be All, SOP, or Announcement")
     matches = retrieve_documents(db, payload.query, payload.category, top_k=5)
     answer, engine = _synthesize_with_llm(payload.query, matches)
+    ext_status = get_external_akshara_status()
     return {
         "answer": answer,
         "engine": engine,
+        "rag": {
+            "documents_indexed": matches[0].get("rag_docs_indexed", 0) if matches else 0,
+            "chunks_searched": matches[0].get("rag_chunks_searched", 0) if matches else 0,
+            "external_portal_status": ext_status["status"],
+        },
         "citations": [
             {
                 "id": m["id"],
                 "title": m["title"],
                 "category": m["category"],
-                "content": m["content"],
+                "content": m.get("matched_excerpt") or m["content"],
                 "publishedAt": m["publishedAt"],
                 "updatedAt": m["updatedAt"],
                 "link_path": m.get("link_path", ""),

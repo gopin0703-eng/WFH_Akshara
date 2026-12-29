@@ -7,11 +7,13 @@ back gracefully when unconfigured or when the upstream returns 5xx/503.
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import time
 from typing import Any
 
 import httpx
+from pypdf import PdfReader
 
 from ..core.config import settings
 
@@ -74,7 +76,17 @@ def _extract_content(item: dict[str, Any], fallback_title: str) -> str:
     return fallback_title
 
 
-def _normalize_document(item: dict[str, Any]) -> dict[str, Any] | None:
+def _extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract plain text from PDF bytes using pypdf, returning empty string on failure."""
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        return "\n\n".join(p.strip() for p in pages if p.strip()).strip()
+    except Exception:
+        return ""
+
+
+def _normalize_document(item: dict[str, Any], pdf_text: str = "") -> dict[str, Any] | None:
     title = str(item.get("title") or item.get("name") or "").strip()
     if not title:
         return None
@@ -82,11 +94,16 @@ def _normalize_document(item: dict[str, Any]) -> dict[str, Any] | None:
     slug = str(item.get("slug") or item.get("id") or "").strip()
     published = str(item.get("publishedAt") or item.get("createdAt") or item.get("updatedAt") or "2026-12-01T00:00:00+00:00")
     updated = str(item.get("updatedAt") or published)
+    meta_content = _extract_content(item, title)
+    if pdf_text:
+        full_content = f"{meta_content}\n\n{pdf_text}" if meta_content and meta_content != title else pdf_text
+    else:
+        full_content = meta_content
     return {
         "id": _stable_external_id("doc", raw_id),
         "title": title,
         "category": "SOP",
-        "content": _extract_content(item, title),
+        "content": full_content,
         "tags": _extract_tags(item, ["external", "internal-portal"]),
         "link_path": "",
         "external_slug": slug,
@@ -162,10 +179,23 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
 
     headers = {"X-API-Key": api_key}
     collected: list[dict[str, Any]] = []
+    fetch_pdfs = os.getenv("AKSHARA_DOCS_FETCH_PDFS", "true").lower() == "true"
+    max_pdfs = int(os.getenv("AKSHARA_DOCS_MAX_PDF_FETCH", "25"))
+    pdf_fetches = 0
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with httpx.Client(timeout=10.0) as client:
             for item in _fetch_json(client, f"{base_url}/documents?limit=100", headers):
-                norm = _normalize_document(item)
+                pdf_text = ""
+                slug = str(item.get("slug") or item.get("id") or "").strip()
+                if fetch_pdfs and slug and pdf_fetches < max_pdfs:
+                    try:
+                        pdf_resp = client.get(f"{base_url}/documents/{slug}/file", headers=headers)
+                        if pdf_resp.status_code == 200 and pdf_resp.content:
+                            pdf_text = _extract_pdf_text(pdf_resp.content)
+                        pdf_fetches += 1
+                    except Exception:
+                        pass
+                norm = _normalize_document(item, pdf_text=pdf_text)
                 if norm:
                     collected.append(norm)
 

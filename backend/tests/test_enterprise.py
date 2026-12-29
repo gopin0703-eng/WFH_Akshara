@@ -512,7 +512,7 @@ def test_external_akshara_docs_integration_and_privacy_proxy(client: TestClient,
                                 "slug": "posh-policy",
                                 "title": "Prevention of Sexual Harassment (POSH) Policy",
                                 "documentType": "POLICY",
-                                "content": "Zero tolerance policy for workplace harassment with Internal Complaints Committee process.",
+                                "content": "",
                                 "publishedAt": "2026-12-28T09:00:00+00:00",
                                 "updatedAt": "2026-12-28T09:00:00+00:00",
                             }
@@ -546,11 +546,20 @@ def test_external_akshara_docs_integration_and_privacy_proxy(client: TestClient,
             return FakeResp(404)
 
     monkeypatch.setattr("app.integrations.akshara_docs.httpx.Client", FakeClient)
+    monkeypatch.setattr(
+        "app.integrations.akshara_docs._extract_pdf_text",
+        lambda raw: (
+            "Section 1: Overview of Akshara workplace conduct. "
+            + ("General onboarding rules and etiquette. " * 25)
+            + "Section 4: POSH Redressal — Zero tolerance for workplace harassment; report incidents to the Internal Complaints Committee (ICC) within 90 days."
+        ),
+    )
 
-    res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "Tell me about POSH policy", "category": "SOP"})
+    res = client.post("/api/v1/chat", headers=_hdr(emp_tok), json={"query": "Where do I report incidents to the Internal Complaints Committee?", "category": "SOP"})
     assert res.status_code == 200
     data = res.json()
-    assert "POSH" in data["answer"] or "harassment" in data["answer"]
+    assert "Internal Complaints Committee" in data["answer"]
+    assert data["rag"]["chunks_searched"] >= 2
     posh_cite = next(c for c in data["citations"] if "POSH" in c["title"])
     assert posh_cite["has_pdf"] is True
     assert posh_cite["external_slug"] == "posh-policy"
