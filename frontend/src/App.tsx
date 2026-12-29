@@ -10,7 +10,6 @@ import {
   Settings,
   LogOut,
   Bell,
-  Bot,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { apiClient, extractErrorMessage } from './services/api';
@@ -24,7 +23,6 @@ import { ReportsAnalyticsPage } from './pages/ReportsAnalyticsPage';
 import { AdminOrgPage } from './pages/AdminOrgPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SopChatbot } from './components/SopChatbot';
-import { KnowledgeAssistantPage } from './pages/KnowledgeAssistantPage';
 import type { AnalyticsRow, ApprovalItem, DashboardData, NotificationItem, TaskItem } from './types';
 
 function WorkspaceShell() {
@@ -221,7 +219,6 @@ function WorkspaceShell() {
     { to: '/portals', label: 'Business Portals', icon: Globe },
     { to: '/approvals', label: 'Activity & Approvals', icon: FileCheck2 },
     { to: '/reports', label: 'Analytics & Reports', icon: BarChart3 },
-    { to: '/knowledge', label: 'SOPs & Chatbot', icon: Bot },
     { to: '/notifications', label: 'Notifications', icon: Bell },
     { to: '/organization', label: user.role === 'ADMIN' ? 'Admin Control Panel' : 'Directory & Privacy', icon: Settings },
   ];
@@ -298,7 +295,6 @@ function WorkspaceShell() {
             <Route path="/portals" element={<PortalsPage />} />
             <Route path="/approvals" element={<ApprovalsActivityPage approvals={approvals} onRefresh={refresh} />} />
             <Route path="/reports" element={<ReportsAnalyticsPage day={day} onDayChange={setDay} analytics={analytics} onRefresh={refresh} />} />
-            <Route path="/knowledge" element={<KnowledgeAssistantPage />} />
             <Route path="/notifications" element={<NotificationsPage notifications={notifications} onRefresh={refresh} />} />
             <Route path="/organization" element={<AdminOrgPage dash={dash} notifications={notifications} onRefresh={refresh} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
