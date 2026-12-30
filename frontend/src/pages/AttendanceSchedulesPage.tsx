@@ -92,7 +92,7 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card title="Configured Work Schedules" subtitle="Individual, department, flexible, and overnight shifts">
+        <Card title="Configured Work Schedules" subtitle="Approved standard and flexible work schedules">
           <div className="space-y-2.5">
             {schedules.map((sc) => (
               <div key={sc.id} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
@@ -182,40 +182,42 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
         </Card>
       </div>
 
-      <Card title="Historical Attendance Register" subtitle="Latest 50 finalized and active attendance records">
-        {attendance.length ? (
-          <div className="max-h-80 overflow-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 uppercase text-slate-500">
-                <tr>
-                  <th className="py-2">Date</th>
-                  <th className="py-2">Emp ID</th>
-                  <th className="py-2">Actual (m)</th>
-                  <th className="py-2">Verified (m)</th>
-                  <th className="py-2">Break (m)</th>
-                  <th className="py-2">Compliance</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {attendance.slice(0, 50).map((a) => (
-                  <tr key={a.id}>
-                    <td className="py-2">{a.work_date}</td>
-                    <td className="py-2">#{a.employee_id}</td>
-                    <td className="py-2">{a.actual_work_minutes}</td>
-                    <td className="py-2">{a.verified_productive_minutes}</td>
-                    <td className="py-2">{a.break_minutes}</td>
-                    <td className="py-2">{a.schedule_compliance_pct}%</td>
-                    <td className="py-2"><Badge tone="emerald">{a.status}</Badge></td>
+      {user?.role === 'ADMIN' && (
+        <Card title="Historical Attendance Register" subtitle="Latest 50 finalized and active attendance records">
+          {attendance.length ? (
+            <div className="max-h-80 overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2">Date</th>
+                    <th className="py-2">Emp ID</th>
+                    <th className="py-2">Actual (m)</th>
+                    <th className="py-2">Verified (m)</th>
+                    <th className="py-2">Break (m)</th>
+                    <th className="py-2">Compliance</th>
+                    <th className="py-2">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <EmptyState message="No attendance records found." />
-        )}
-      </Card>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {attendance.slice(0, 50).map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2">{a.work_date}</td>
+                      <td className="py-2">#{a.employee_id}</td>
+                      <td className="py-2">{a.actual_work_minutes}</td>
+                      <td className="py-2">{a.verified_productive_minutes}</td>
+                      <td className="py-2">{a.break_minutes}</td>
+                      <td className="py-2">{a.schedule_compliance_pct}%</td>
+                      <td className="py-2"><Badge tone="emerald">{a.status}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState message="No attendance records found." />
+          )}
+        </Card>
+      )}
     </div>
   );
 }
