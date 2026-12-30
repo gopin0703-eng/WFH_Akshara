@@ -13,6 +13,7 @@ from .api.v1 import (
     approvals,
     attendance,
     auth,
+    authenticity,
     chat,
     employees,
     knowledge,
@@ -90,7 +91,7 @@ for router_mod in (
     notifications,
     knowledge,
     admin,
-    chat,
+    authenticity,
 ):
     app.include_router(router_mod.router, prefix=settings.API_PREFIX)
 

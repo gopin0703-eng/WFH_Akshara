@@ -651,6 +651,80 @@ class KnowledgeDocument(Base):
     updated_at: Mapped[str] = mapped_column(String(64), default="")
 
 
+class ActivityAuthenticityEvent(Base):
+    """Minute-level aggregate activity authenticity telemetry and derived classification."""
+
+    __tablename__ = "activity_authenticity_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_uid: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("work_sessions.id"), nullable=True, index=True)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("desktop_devices.id"), nullable=True)
+    window_start: Mapped[str] = mapped_column(String(64), index=True)
+    window_end: Mapped[str] = mapped_column(String(64))
+    source_mode: Mapped[str] = mapped_column(String(30), default="browser_limited")  # 'electron' | 'browser_limited'
+    telemetry_complete: Mapped[bool] = mapped_column(Boolean, default=True)
+    capability_status: Mapped[str] = mapped_column(String(30), default="LIMITED_BROWSER")  # 'AVAILABLE' | 'LIMITED_BROWSER' | 'UNAVAILABLE'
+    classification: Mapped[str] = mapped_column(String(30), default="ACTIVE", index=True)  # 'ACTIVE' | 'IDLE' | 'SUSPICIOUS' | 'UNVERIFIED'
+    anomaly_category: Mapped[str] = mapped_column(String(60), default="NONE", index=True)
+    anomaly_flags_json: Mapped[str] = mapped_column(Text, default="[]")
+    variety_score: Mapped[float] = mapped_column(Float, default=0.0)
+    mouse_move_count: Mapped[int] = mapped_column(Integer, default=0)
+    mouse_click_count: Mapped[int] = mapped_column(Integer, default=0)
+    scroll_count: Mapped[int] = mapped_column(Integer, default=0)
+    keyboard_count: Mapped[int] = mapped_column(Integer, default=0)
+    window_switch_count: Mapped[int] = mapped_column(Integer, default=0)
+    stuck_touch_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    stationary_pointer_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    held_key_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    repetitive_pattern_flag: Mapped[bool] = mapped_column(Boolean, default=False)
+    corroborated_portal: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    explanation_status: Mapped[str] = mapped_column(String(30), default="NONE")  # 'NONE' | 'REQUESTED' | 'DISPUTED' | 'APPROVED' | 'REJECTED'
+    is_offline_synced: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[str] = mapped_column(String(64), default="")
+
+
+class PresenceCheck(Base):
+    """Adaptive 'Are you there?' presence verification log."""
+
+    __tablename__ = "presence_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    check_uid: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("work_sessions.id"), nullable=True, index=True)
+    trigger_reason: Mapped[str] = mapped_column(String(120), default="sustained_anomaly")
+    status: Mapped[str] = mapped_column(String(40), default="PENDING", index=True)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=75)
+    prompted_at: Mapped[str] = mapped_column(String(64), index=True)
+    responded_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cooldown_until: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    deferral_reason: Mapped[str] = mapped_column(String(120), default="")
+    button_x_pct: Mapped[int] = mapped_column(Integer, default=50)
+    button_y_pct: Mapped[int] = mapped_column(Integer, default=50)
+    created_at: Mapped[str] = mapped_column(String(64), default="")
+
+
+class AuthenticityDispute(Base):
+    """Employee anomaly explanation, dispute, and authorized human review."""
+
+    __tablename__ = "authenticity_disputes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    authenticity_event_id: Mapped[int] = mapped_column(
+        ForeignKey("activity_authenticity_events.id", ondelete="CASCADE"), index=True
+    )
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
+    reason_category: Mapped[str] = mapped_column(String(60), default="Reading")
+    explanation: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), default="PENDING", index=True)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
+    review_remarks: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class DemoRecord(Base):
     """Legacy sandbox record table preserved for backward compatibility."""
 

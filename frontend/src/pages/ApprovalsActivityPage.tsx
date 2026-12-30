@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Badge, Card, EmptyState } from '../components/ui';
+import { EmployeeAuthenticityPanel } from '../components/EmployeeAuthenticityPanel';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
 import type { ApprovalItem } from '../types';
@@ -449,6 +450,7 @@ export function ApprovalsActivityPage({
           <EmptyState message={screenshotEnabled ? 'No disclosed screenshot captures logged yet during an active session.' : 'Disabled by default. Authorize under Directory & Privacy to test disclosed capture logging.'} />
         )}
       </Card>
+      <EmployeeAuthenticityPanel />
     </div>
   );
 }

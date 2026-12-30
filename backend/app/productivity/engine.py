@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..core.database import now_iso, now_utc
 from ..models.entities import (
+    ActivityAuthenticityEvent,
     ActivityEvent,
     ApplicationUsage,
     ApprovalRequest,
@@ -174,6 +175,26 @@ def calculate_employee_day(
     for act in db.scalars(select(ActivityEvent).where(ActivityEvent.employee_id == employee.id)):
         if act.idle_seconds > 0 and act.active_seconds == 0:
             push(_parse_dt(act.start_time), _parse_dt(act.end_time), "idle", "Sustained inactivity")
+
+    # Activity Authenticity Detection windows (prefer electron over browser_limited; never alter check-in/out)
+    auth_events = list(
+        db.scalars(select(ActivityAuthenticityEvent).where(ActivityAuthenticityEvent.employee_id == employee.id))
+    )
+    electron_ranges = [
+        (_parse_dt(ae.window_start), _parse_dt(ae.window_end))
+        for ae in auth_events
+        if ae.source_mode == "electron"
+    ]
+    for ae in auth_events:
+        ae_s, ae_e = _parse_dt(ae.window_start), _parse_dt(ae.window_end)
+        if ae_e <= lo or ae_s >= hi:
+            continue
+        if ae.source_mode == "browser_limited" and any(es <= ae_e and ee >= ae_s for es, ee in electron_ranges):
+            continue
+        if ae.classification == "IDLE":
+            push(ae_s, ae_e, "idle", "Authenticity: input-idle")
+        elif ae.classification == "ACTIVE" and (ae.explanation_status == "APPROVED" or ae.corroborated_portal):
+            push(ae_s, ae_e, "verified", f"Authenticity corroborated ({ae.corroborated_portal or 'Human Review'})")
 
     # Approved business events with explicit duration
     for bev in db.scalars(

@@ -51,6 +51,8 @@ class Settings:
     AKSHARA_DOCS_API_KEY: str | None = os.getenv("AKSHARA_DOCS_API_KEY") or None
     AKSHARA_DOCS_CACHE_TTL_SEC: int = int(os.getenv("AKSHARA_DOCS_CACHE_TTL_SEC", "600"))
 
+    ACTIVITY_AUTHENTICITY_ENABLED: bool = os.getenv("ACTIVITY_AUTHENTICITY_ENABLED", "false").lower() == "true"
+
     LOGIN_RATE_LIMIT_MAX: int = int(os.getenv("LOGIN_RATE_LIMIT_MAX", "20"))
     LOGIN_RATE_LIMIT_WINDOW_SEC: int = int(os.getenv("LOGIN_RATE_LIMIT_WINDOW_SEC", "60"))
 

@@ -10,6 +10,7 @@ import {
   Settings,
   LogOut,
   Bell,
+  ShieldAlert,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { apiClient, extractErrorMessage } from './services/api';
@@ -23,11 +24,18 @@ import { ReportsAnalyticsPage } from './pages/ReportsAnalyticsPage';
 import { AdminOrgPage } from './pages/AdminOrgPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SopChatbot } from './components/SopChatbot';
+import { PresenceCheckModal } from './components/PresenceCheckModal';
+import { useBrowserAuthenticity } from './hooks/useBrowserAuthenticity';
+import { ActivityAuthenticityPage } from './pages/ActivityAuthenticityPage';
 import type { AnalyticsRow, ApprovalItem, DashboardData, NotificationItem, TaskItem } from './types';
 
 function WorkspaceShell() {
   const { user, token, toasts, sessionPopup, dismissSessionPopup, dismissToast, logout, notify } = useAuth();
   const [dash, setDash] = useState<DashboardData | null>(null);
+  const { pendingCheck, clearPendingCheck } = useBrowserAuthenticity(
+    dash?.status === 'working',
+    user?.role === 'EMPLOYEE'
+  );
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsRow[]>([]);
@@ -219,6 +227,9 @@ function WorkspaceShell() {
     { to: '/portals', label: 'Business Portals', icon: Globe },
     { to: '/approvals', label: 'Activity & Approvals', icon: FileCheck2 },
     { to: '/reports', label: 'Analytics & Reports', icon: BarChart3 },
+    ...(user.role === 'ADMIN' || user.role === 'MANAGEMENT'
+      ? [{ to: '/authenticity', label: 'Activity Authenticity', icon: ShieldAlert }]
+      : []),
     { to: '/notifications', label: 'Notifications', icon: Bell },
     { to: '/organization', label: user.role === 'ADMIN' ? 'Admin Control Panel' : 'Directory & Privacy', icon: Settings },
   ];
@@ -295,6 +306,16 @@ function WorkspaceShell() {
             <Route path="/portals" element={<PortalsPage />} />
             <Route path="/approvals" element={<ApprovalsActivityPage approvals={approvals} onRefresh={refresh} />} />
             <Route path="/reports" element={<ReportsAnalyticsPage day={day} onDayChange={setDay} analytics={analytics} onRefresh={refresh} />} />
+            <Route
+              path="/authenticity"
+              element={
+                user.role === 'ADMIN' || user.role === 'MANAGEMENT' ? (
+                  <ActivityAuthenticityPage />
+                ) : (
+                  <Navigate to="/" replace />
+                )
+              }
+            />
             <Route path="/notifications" element={<NotificationsPage notifications={notifications} onRefresh={refresh} />} />
             <Route path="/organization" element={<AdminOrgPage dash={dash} notifications={notifications} onRefresh={refresh} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
@@ -302,6 +323,7 @@ function WorkspaceShell() {
         </main>
       </div>
 
+      <PresenceCheckModal prompt={pendingCheck} onDone={clearPendingCheck} />
       {/* Employee Login/Logout Pop-up */}
       {sessionPopup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">

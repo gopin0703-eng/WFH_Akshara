@@ -1,4 +1,7 @@
 .env
+.env.*
+!.env.example
+EXTERNAL_API_PRIVATE_HANDOFF.md
 .venv/
 __pycache__/
 .pytest_cache/
