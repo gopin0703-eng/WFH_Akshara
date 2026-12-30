@@ -12,6 +12,7 @@ from ...models.entities import Department, Employee, Role, WorkSchedule
 from ...security.audit import record_audit
 from ...security.rbac import get_current_user, require_roles, visible_employees
 from .auth import serialize_employee
+from .admin import auto_sync_workbook_employees_if_due
 
 router = APIRouter(tags=["Employees & Organization"])
 
@@ -59,6 +60,8 @@ def list_employees(
     user: Employee = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if user.role in ("ADMIN", "MANAGEMENT", "MANAGER"):
+        auto_sync_workbook_employees_if_due(db, actor_id=user.id)
     rows = visible_employees(db, user)
     if search:
         s = search.lower()

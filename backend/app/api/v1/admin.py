@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -258,37 +259,44 @@ class CleanupDemoIn(BaseModel):
     keep_admin_email: str | None = "admin@akshara.example"
 
 
-@router.post("/admin/sync-employees-from-workbook")
-def sync_employees_from_workbook(
-    payload: WorkbookSyncIn | None = None,
-    user: Employee = Depends(require_roles("ADMIN")),
-    db: Session = Depends(get_db),
-):
-    """Sync real departments, teams, roles, and employees from the configured Workbook API."""
+_AUTO_SYNC_STATE = {"next_allowed_at": 0.0}
+
+
+def auto_sync_workbook_employees_if_due(db: Session, actor_id: int | None = None) -> None:
+    """Silently auto-sync employees from Workbook API at most once every 15 minutes."""
+    now = time.monotonic()
+    if now < _AUTO_SYNC_STATE["next_allowed_at"]:
+        return
     api_url = (os.getenv("WORKBOOK_API_URL") or "").strip().rstrip("/")
     api_key = (os.getenv("WORKBOOK_API_KEY") or "").strip()
-    if not api_url or not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="WORKBOOK_API_URL and WORKBOOK_API_KEY must be configured on the backend server.",
-        )
-
-    target_url = api_url if api_url.endswith("/teams") else f"{api_url}/teams"
+    if not api_url or not api_key or "dummy.akshara.local" in api_url or api_key.startswith("dummy-"):
+        return
+    _AUTO_SYNC_STATE["next_allowed_at"] = now + 900.0
     try:
-        resp = httpx.get(target_url, headers={"X-API-Key": api_key}, timeout=15.0)
-        resp.raise_for_status()
-        body = resp.json()
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"Workbook API error ({exc.response.status_code})") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Workbook API unreachable: {exc}") from exc
+        _run_workbook_employee_sync(db, api_url, api_key, actor_id=actor_id, timeout=5.0)
+    except Exception:
+        # Back off 2 minutes if Workbook is temporarily sleeping/unreachable
+        _AUTO_SYNC_STATE["next_allowed_at"] = now + 120.0
 
+
+def _run_workbook_employee_sync(
+    db: Session,
+    api_url: str,
+    api_key: str,
+    actor_id: int | None = None,
+    initial_password: str = "AksharaTemp!2026",
+    include_local_accounts: bool = False,
+    timeout: float = 15.0,
+) -> dict:
+    target_url = api_url if api_url.endswith("/teams") else f"{api_url}/teams"
+    resp = httpx.get(target_url, headers={"X-API-Key": api_key}, timeout=timeout)
+    resp.raise_for_status()
+    body = resp.json()
     teams = body.get("data") if isinstance(body, dict) else body
     if not isinstance(teams, list):
-        raise HTTPException(status_code=502, detail="Unexpected Workbook API response format.")
+        raise ValueError("Unexpected Workbook API response format.")
 
-    req = payload or WorkbookSyncIn()
-    default_pw_hash = hash_password(os.getenv("WORKBOOK_SYNC_INITIAL_PASSWORD") or req.initial_password)
+    default_pw_hash = hash_password(os.getenv("WORKBOOK_SYNC_INITIAL_PASSWORD") or initial_password)
     ts = now_iso()
 
     created_count = 0
@@ -324,7 +332,7 @@ def sync_employees_from_workbook(
             name = str(u.get("name") or "").strip()[:120]
             if not email or not name:
                 continue
-            if not req.include_local_accounts and email.endswith(".local"):
+            if not include_local_accounts and email.endswith(".local"):
                 continue
 
             sys_role = str(u.get("systemRole") or "").upper()
@@ -388,14 +396,15 @@ def sync_employees_from_workbook(
                     if m_emp and not m_emp.manager_id:
                         m_emp.manager_id = leader_id
 
-    record_audit(
-        db,
-        actor_id=user.id,
-        action="workbook_employees_synced",
-        entity_type="employee",
-        entity_id="workbook",
-        details={"created": created_count, "updated": updated_count, "departments": departments_synced},
-    )
+    if actor_id is not None:
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="workbook_employees_synced",
+            entity_type="employee",
+            entity_id="workbook",
+            details={"created": created_count, "updated": updated_count, "departments": departments_synced},
+        )
     db.commit()
     return {
         "status": "synced",
@@ -404,6 +413,38 @@ def sync_employees_from_workbook(
         "departments_created": departments_synced,
         "total_synced": len(seen_emails),
     }
+
+
+@router.post("/admin/sync-employees-from-workbook")
+def sync_employees_from_workbook(
+    payload: WorkbookSyncIn | None = None,
+    user: Employee = Depends(require_roles("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Sync real departments, teams, roles, and employees from the configured Workbook API."""
+    api_url = (os.getenv("WORKBOOK_API_URL") or "").strip().rstrip("/")
+    api_key = (os.getenv("WORKBOOK_API_KEY") or "").strip()
+    if not api_url or not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="WORKBOOK_API_URL and WORKBOOK_API_KEY must be configured on the backend server.",
+        )
+    req = payload or WorkbookSyncIn()
+    try:
+        return _run_workbook_employee_sync(
+            db,
+            api_url,
+            api_key,
+            actor_id=user.id,
+            initial_password=req.initial_password,
+            include_local_accounts=req.include_local_accounts,
+        )
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"Workbook API error ({exc.response.status_code})") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Workbook API unreachable: {exc}") from exc
 
 
 @router.post("/admin/cleanup-demo-employees")
