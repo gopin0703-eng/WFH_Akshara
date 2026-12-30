@@ -2,21 +2,44 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db, now_iso
+from ...core.security import hash_password
 from ...models.entities import (
+    ActivityAuthenticityEvent,
+    ActivityEvent,
+    ApprovalDecision,
+    ApprovalRequest,
+    Attendance,
     AuditLog,
+    AuthenticityDispute,
+    AuthorizationRecord,
+    BreakSession,
+    BusinessPortalRecord,
+    DailyReport,
+    Department,
+    DesktopDevice,
     Employee,
+    EmployeeRole,
+    Notification,
     Permission,
+    PresenceCheck,
+    ProductivitySummary,
+    RefreshToken,
     Role,
     RolePermission,
     SchedulerExecutionRecord,
     SystemSetting,
+    Task,
+    WorkSession,
 )
 from ...security.audit import record_audit
 from ...security.rbac import require_roles
@@ -223,3 +246,241 @@ def set_role_permissions(role_name: str, payload: RolePermissionsIn, user: Emplo
     record_audit(db, actor_id=user.id, action="role_permissions_updated", entity_type="role", entity_id=role.name, details={"permissions": payload.permissions})
     db.commit()
     return {"role": role.name, "permissions": payload.permissions}
+
+
+class WorkbookSyncIn(BaseModel):
+    initial_password: str = Field(default="AksharaTemp!2026", min_length=8, max_length=128)
+    include_local_accounts: bool = False
+
+
+class CleanupDemoIn(BaseModel):
+    confirm_delete_demo: bool = False
+    keep_admin_email: str | None = "admin@akshara.example"
+
+
+@router.post("/admin/sync-employees-from-workbook")
+def sync_employees_from_workbook(
+    payload: WorkbookSyncIn | None = None,
+    user: Employee = Depends(require_roles("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Sync real departments, teams, roles, and employees from the configured Workbook API."""
+    api_url = (os.getenv("WORKBOOK_API_URL") or "").strip().rstrip("/")
+    api_key = (os.getenv("WORKBOOK_API_KEY") or "").strip()
+    if not api_url or not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="WORKBOOK_API_URL and WORKBOOK_API_KEY must be configured on the backend server.",
+        )
+
+    target_url = api_url if api_url.endswith("/teams") else f"{api_url}/teams"
+    try:
+        resp = httpx.get(target_url, headers={"X-API-Key": api_key}, timeout=15.0)
+        resp.raise_for_status()
+        body = resp.json()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"Workbook API error ({exc.response.status_code})") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Workbook API unreachable: {exc}") from exc
+
+    teams = body.get("data") if isinstance(body, dict) else body
+    if not isinstance(teams, list):
+        raise HTTPException(status_code=502, detail="Unexpected Workbook API response format.")
+
+    req = payload or WorkbookSyncIn()
+    default_pw_hash = hash_password(os.getenv("WORKBOOK_SYNC_INITIAL_PASSWORD") or req.initial_password)
+    ts = now_iso()
+
+    created_count = 0
+    updated_count = 0
+    departments_synced = 0
+    seen_emails: set[str] = set()
+
+    for team in teams:
+        if not isinstance(team, dict):
+            continue
+        dept_name = str(team.get("department") or team.get("name") or "General").strip()[:100]
+        raw_code = str(team.get("code") or re.sub(r"[^A-Za-z0-9]", "", dept_name)[:8] or "GEN").upper()[:30]
+        dept = db.scalar(select(Department).where(Department.name == dept_name))
+        if not dept:
+            code_exists = db.scalar(select(Department).where(Department.code == raw_code))
+            dept_code = f"{raw_code[:24]}-{departments_synced + 1}" if code_exists else raw_code
+            dept = Department(name=dept_name, code=dept_code, description=str(team.get("description") or "")[:300], created_at=ts)
+            db.add(dept)
+            db.flush()
+            departments_synced += 1
+
+        members = team.get("members") or []
+        leader_id: int | None = None
+        team_member_ids: list[int] = []
+
+        for m in members:
+            if not isinstance(m, dict):
+                continue
+            u = m.get("user")
+            if not isinstance(u, dict):
+                continue
+            email = str(u.get("email") or "").strip().lower()
+            name = str(u.get("name") or "").strip()[:120]
+            if not email or not name:
+                continue
+            if not req.include_local_accounts and email.endswith(".local"):
+                continue
+
+            sys_role = str(u.get("systemRole") or "").upper()
+            team_role = str(m.get("teamRole") or "Member").strip()
+            if sys_role == "ADMIN":
+                mapped_role = "ADMIN"
+            elif sys_role == "MANAGEMENT":
+                mapped_role = "MANAGEMENT"
+            elif sys_role == "MANAGER" or team_role.lower() == "leader":
+                mapped_role = "MANAGER"
+            else:
+                mapped_role = "EMPLOYEE"
+
+            is_active = str(u.get("status") or "ACTIVE").upper() == "ACTIVE"
+            joined = str(m.get("joinedAt") or "")[:10] or None
+            designation = str(u.get("title") or team_role or "Associate")[:100]
+
+            emp = db.scalar(select(Employee).where(Employee.email == email))
+            if not emp:
+                emp = Employee(
+                    name=name,
+                    email=email,
+                    password=default_pw_hash,
+                    role=mapped_role,
+                    department=dept.name,
+                    department_id=dept.id,
+                    designation=designation,
+                    joining_date=joined,
+                    active=is_active,
+                    timezone="Asia/Kolkata",
+                    created_at=ts,
+                    updated_at=ts,
+                )
+                db.add(emp)
+                db.flush()
+                emp.employee_code = emp.employee_code or f"AK-{emp.id:04d}"
+                created_count += 1
+            else:
+                emp.name = name
+                emp.department = dept.name
+                emp.department_id = dept.id
+                emp.designation = designation
+                emp.role = mapped_role
+                emp.active = is_active
+                if joined and not emp.joining_date:
+                    emp.joining_date = joined
+                emp.updated_at = ts
+                if email not in seen_emails:
+                    updated_count += 1
+
+            seen_emails.add(email)
+            if team_role.lower() == "leader" and leader_id is None:
+                leader_id = emp.id
+            elif mapped_role != "ADMIN":
+                team_member_ids.append(emp.id)
+
+        if leader_id:
+            for mid in team_member_ids:
+                if mid != leader_id:
+                    m_emp = db.get(Employee, mid)
+                    if m_emp and not m_emp.manager_id:
+                        m_emp.manager_id = leader_id
+
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="workbook_employees_synced",
+        entity_type="employee",
+        entity_id="workbook",
+        details={"created": created_count, "updated": updated_count, "departments": departments_synced},
+    )
+    db.commit()
+    return {
+        "status": "synced",
+        "created": created_count,
+        "updated": updated_count,
+        "departments_created": departments_synced,
+        "total_synced": len(seen_emails),
+    }
+
+
+@router.post("/admin/cleanup-demo-employees")
+def cleanup_demo_employees(
+    payload: CleanupDemoIn,
+    user: Employee = Depends(require_roles("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Safely delete fictional *.example demo employees and their demo records after verification."""
+    if not payload.confirm_delete_demo:
+        raise HTTPException(status_code=400, detail="Set confirm_delete_demo=true to confirm removal of fictional demo accounts.")
+
+    keep_email = (payload.keep_admin_email or "").strip().lower()
+    if not keep_email:
+        real_admin = db.scalar(
+            select(Employee).where(
+                Employee.active == True,  # noqa: E712
+                Employee.role == "ADMIN",
+                ~Employee.email.endswith(".example"),
+            )
+        )
+        if not real_admin:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot delete admin@akshara.example until at least one real active ADMIN account exists.",
+            )
+
+    q = select(Employee).where(Employee.email.endswith(".example"))
+    if keep_email:
+        q = q.where(Employee.email != keep_email)
+    demo_emps = list(db.scalars(q))
+    demo_ids = [e.id for e in demo_emps]
+    if not demo_ids:
+        return {"status": "nothing_to_delete", "deleted_employees": 0}
+
+    # Clear manager self-references first
+    for emp in db.scalars(select(Employee).where(Employee.manager_id.in_(demo_ids))):
+        emp.manager_id = None
+    db.flush()
+
+    session_ids = list(db.scalars(select(WorkSession.id).where(WorkSession.employee_id.in_(demo_ids))))
+    if session_ids:
+        db.execute(delete(BreakSession).where(BreakSession.session_id.in_(session_ids)))
+
+    req_ids = list(db.scalars(select(ApprovalRequest.id).where(ApprovalRequest.employee_id.in_(demo_ids))))
+    if req_ids:
+        db.execute(delete(ApprovalDecision).where(ApprovalDecision.request_id.in_(req_ids)))
+
+    for model in (
+        AuthenticityDispute,
+        PresenceCheck,
+        ActivityAuthenticityEvent,
+        ActivityEvent,
+        WorkSession,
+        Attendance,
+        ApprovalRequest,
+        Task,
+        Notification,
+        BusinessPortalRecord,
+        DailyReport,
+        ProductivitySummary,
+        RefreshToken,
+        DesktopDevice,
+        AuthorizationRecord,
+        EmployeeRole,
+    ):
+        db.execute(delete(model).where(model.employee_id.in_(demo_ids)))
+
+    db.execute(delete(AuditLog).where(AuditLog.actor_id.in_(demo_ids)))
+    db.execute(delete(Employee).where(Employee.id.in_(demo_ids)))
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="demo_employees_cleaned_up",
+        entity_type="employee",
+        entity_id="demo_cleanup",
+        details={"deleted_count": len(demo_ids), "kept_admin": keep_email or None},
+    )
+    db.commit()
+    return {"status": "cleaned", "deleted_employees": len(demo_ids), "kept_admin": keep_email or None}

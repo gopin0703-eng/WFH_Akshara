@@ -524,6 +524,50 @@ export function AdminOrgPage({
           )}
         </Card>
       )}
+
+      {user?.role === 'ADMIN' && (
+        <Card
+          title="Workbook Employee Sync & Demo Data Cleanup"
+          subtitle="Import real employees from Workbook API and remove fictional *.example demo accounts"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={async () => {
+                try {
+                  const { data } = await apiClient.post('/admin/sync-employees-from-workbook', {});
+                  notify(`Synced ${data.total_synced} employees (${data.created} created, ${data.updated} updated).`, 'success');
+                  await onRefresh();
+                } catch (err) {
+                  notify(extractErrorMessage(err), 'error');
+                }
+              }}
+              className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+            >
+              Sync Employees from Workbook
+            </button>
+            <button
+              onClick={async () => {
+                if (!window.confirm('Delete all fictional *.example employees and their demo records (keeping admin@akshara.example until you verify a real Admin)?')) {
+                  return;
+                }
+                try {
+                  const { data } = await apiClient.post('/admin/cleanup-demo-employees', {
+                    confirm_delete_demo: true,
+                    keep_admin_email: 'admin@akshara.example',
+                  });
+                  notify(`Removed ${data.deleted_employees} fictional demo employee(s).`, 'success');
+                  await onRefresh();
+                } catch (err) {
+                  notify(extractErrorMessage(err), 'error');
+                }
+              }}
+              className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              Delete Fictional Demo Employees
+            </button>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }
