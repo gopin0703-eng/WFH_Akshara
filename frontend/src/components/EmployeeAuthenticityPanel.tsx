@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Card, EmptyState } from './ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
+import { formatLocalDateTime } from '../utils/datetime';
 
 export function EmployeeAuthenticityPanel() {
   const { notify } = useAuth();
@@ -99,7 +100,7 @@ export function EmployeeAuthenticityPanel() {
           <table className="w-full text-left">
             <thead className="border-b border-slate-200 text-slate-500">
               <tr>
-                <th className="py-1.5">Window (UTC)</th>
+                <th className="py-1.5">Window (Local)</th>
                 <th className="py-1.5">Source</th>
                 <th className="py-1.5">Status</th>
                 <th className="py-1.5">Variety</th>
@@ -109,7 +110,7 @@ export function EmployeeAuthenticityPanel() {
             <tbody className="divide-y divide-slate-100">
               {data.events.slice(0, 15).map((ev: any) => (
                 <tr key={ev.id}>
-                  <td className="py-1.5">{ev.window_start.slice(0, 16).replace('T', ' ')}</td>
+                  <td className="py-1.5">{formatLocalDateTime(ev.window_start, false)}</td>
                   <td className="py-1.5">{ev.source_mode}</td>
                   <td className="py-1.5 font-semibold">{ev.classification}</td>
                   <td className="py-1.5">{ev.variety_score}</td>

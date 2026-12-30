@@ -14,6 +14,7 @@ import {
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
+import { formatLocalDateTime } from '../utils/datetime';
 
 interface DashboardSummary {
   total_monitored_employees: number;
@@ -415,7 +416,7 @@ export function ActivityAuthenticityPage() {
             <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
               <tr>
                 <th className="px-4 py-3">Employee</th>
-                <th className="px-4 py-3">Window (UTC)</th>
+                <th className="px-4 py-3">Window (Local)</th>
                 <th className="px-4 py-3">Category</th>
                 <th className="px-4 py-3">Variety Score</th>
                 <th className="px-4 py-3">Source</th>
@@ -427,7 +428,7 @@ export function ActivityAuthenticityPage() {
               {anomalies.map((a) => (
                 <tr key={a.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 font-medium text-slate-900">{a.employee_name}</td>
-                  <td className="px-4 py-3 text-slate-600">{a.window_start.slice(0, 16).replace('T', ' ')}</td>
+                  <td className="px-4 py-3 text-slate-600">{formatLocalDateTime(a.window_start, false)}</td>
                   <td className="px-4 py-3 font-semibold text-amber-800">{a.anomaly_category}</td>
                   <td className="px-4 py-3">{a.variety_score}</td>
                   <td className="px-4 py-3">{a.source_mode}</td>
@@ -474,8 +475,8 @@ export function ActivityAuthenticityPage() {
                   <td className="px-4 py-3 font-medium">{p.employee_name}</td>
                   <td className="px-4 py-3">{p.trigger_reason}</td>
                   <td className="px-4 py-3 font-semibold">{p.status}</td>
-                  <td className="px-4 py-3 text-slate-500">{p.prompted_at?.slice(0, 19).replace('T', ' ')}</td>
-                  <td className="px-4 py-3 text-slate-500">{p.responded_at ? p.responded_at.slice(0, 19).replace('T', ' ') : '—'}</td>
+                  <td className="px-4 py-3 text-slate-500">{formatLocalDateTime(p.prompted_at)}</td>
+                  <td className="px-4 py-3 text-slate-500">{p.responded_at ? formatLocalDateTime(p.responded_at) : '—'}</td>
                   <td className="px-4 py-3 text-slate-600">{p.deferral_reason || '—'}</td>
                 </tr>
               ))}

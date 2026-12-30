@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck } from 'lucide-react';
 import { Badge, Card, EmptyState } from '../components/ui';
+import { formatLocalDateTime, formatNotificationMessage } from '../utils/datetime';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
 import type { NotificationItem } from '../types';
@@ -96,8 +97,8 @@ export function NotificationsPage({
                     </Badge>
                     {!n.is_read && <Badge tone="rose">Unread</Badge>}
                   </div>
-                  <p className="text-xs text-slate-700">{n.message}</p>
-                  <p className="text-[11px] text-slate-400">{n.created_at.slice(0, 19).replace('T', ' ')} UTC</p>
+                  <p className="text-xs text-slate-700">{formatNotificationMessage(n.message)}</p>
+                  <p className="text-[11px] text-slate-400">{formatLocalDateTime(n.created_at)}</p>
                 </div>
 
                 <div className="flex items-center gap-2">
