@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ...core.database import get_db, now_iso
+from ...core.database import Base, get_db, now_iso
 from ...core.security import hash_password
 from ...models.entities import (
     ActivityAuthenticityEvent,
@@ -444,6 +444,7 @@ def cleanup_demo_employees(
         emp.manager_id = None
     db.flush()
 
+    # Delete child rows of parent tables owned by demo employees
     session_ids = list(db.scalars(select(WorkSession.id).where(WorkSession.employee_id.in_(demo_ids))))
     if session_ids:
         db.execute(delete(BreakSession).where(BreakSession.session_id.in_(session_ids)))
@@ -452,27 +453,34 @@ def cleanup_demo_employees(
     if req_ids:
         db.execute(delete(ApprovalDecision).where(ApprovalDecision.request_id.in_(req_ids)))
 
-    for model in (
-        AuthenticityDispute,
-        PresenceCheck,
-        ActivityAuthenticityEvent,
-        ActivityEvent,
-        WorkSession,
-        Attendance,
-        ApprovalRequest,
-        Task,
-        Notification,
-        BusinessPortalRecord,
-        DailyReport,
-        ProductivitySummary,
-        RefreshToken,
-        DesktopDevice,
-        AuthorizationRecord,
-        EmployeeRole,
-    ):
-        db.execute(delete(model).where(model.employee_id.in_(demo_ids)))
+    task_ids = list(db.scalars(select(Task.id).where(Task.employee_id.in_(demo_ids))))
+    if task_ids:
+        for child_name in ("subtasks", "task_reviews"):
+            if child_name in Base.metadata.tables:
+                t_tbl = Base.metadata.tables[child_name]
+                if "task_id" in t_tbl.c:
+                    db.execute(t_tbl.delete().where(t_tbl.c.task_id.in_(task_ids)))
 
-    db.execute(delete(AuditLog).where(AuditLog.actor_id.in_(demo_ids)))
+    report_ids = list(db.scalars(select(DailyReport.id).where(DailyReport.employee_id.in_(demo_ids))))
+    if report_ids and "report_versions" in Base.metadata.tables:
+        rv_tbl = Base.metadata.tables["report_versions"]
+        if "report_id" in rv_tbl.c:
+            db.execute(rv_tbl.delete().where(rv_tbl.c.report_id.in_(report_ids)))
+
+    # Clean every table in Base.metadata that references employees.id (children before parents)
+    for table in reversed(Base.metadata.sorted_tables):
+        if table.name == "employees":
+            continue
+        emp_fk_cols = [fk.parent for fk in table.foreign_keys if fk.target_fullname == "employees.id"]
+        if not emp_fk_cols:
+            continue
+        for col in emp_fk_cols:
+            if col.nullable and col.name != "employee_id":
+                db.execute(table.update().where(col.in_(demo_ids)).values({col.name: None}))
+        for col in emp_fk_cols:
+            if not col.nullable or col.name == "employee_id":
+                db.execute(table.delete().where(col.in_(demo_ids)))
+
     db.execute(delete(Employee).where(Employee.id.in_(demo_ids)))
     record_audit(
         db,
