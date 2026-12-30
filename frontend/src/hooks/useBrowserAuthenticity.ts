@@ -48,7 +48,7 @@ export function useBrowserAuthenticity(isSessionActive: boolean, isEmployee: boo
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isSessionActive]);
 
   useEffect(() => {
     if (!enabled || !isSessionActive || !isEmployee) return;

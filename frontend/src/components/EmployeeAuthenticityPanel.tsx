@@ -21,6 +21,10 @@ export function EmployeeAuthenticityPanel() {
 
   useEffect(() => {
     void load();
+    const t = window.setInterval(() => {
+      void load();
+    }, 15000);
+    return () => window.clearInterval(t);
   }, []);
 
   async function submitDispute(e: React.FormEvent) {
@@ -46,6 +50,14 @@ export function EmployeeAuthenticityPanel() {
     <Card
       title="My Activity Authenticity & Explanations"
       subtitle="Browser-tab tracking has limited visibility; missing browser activity is never treated as system-wide inactivity."
+      action={
+        <button
+          onClick={() => void load()}
+          className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Refresh
+        </button>
+      }
     >
       <p className="mb-3 rounded-lg bg-slate-50 p-2.5 text-xs text-slate-600">{data.privacy_notice}</p>
       {data.events?.length ? (
