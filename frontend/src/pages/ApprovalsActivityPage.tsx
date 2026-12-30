@@ -45,13 +45,14 @@ export function ApprovalsActivityPage({
 
   async function loadActivity() {
     try {
-      const [ev, apps, hd, cam, scr, opts] = await Promise.all([
+      const isAdmin = user?.role === 'ADMIN';
+      const [ev, apps, hd, opts, cam, scr] = await Promise.all([
         apiClient.get('/activity/events'),
         apiClient.get('/applications'),
         apiClient.get(`/activity/hourly-distribution?day=${activityDay}`),
-        apiClient.get('/activity/webcam-signals'),
-        apiClient.get('/activity/screenshots'),
         apiClient.get('/privacy/monitoring-options'),
+        isAdmin ? apiClient.get('/activity/webcam-signals') : Promise.resolve({ data: null }),
+        isAdmin ? apiClient.get('/activity/screenshots') : Promise.resolve({ data: null }),
       ]);
       setActivityEvents(ev.data);
       setAppUsage(apps.data);
@@ -350,8 +351,10 @@ export function ApprovalsActivityPage({
         </Card>
       </div>
 
-      <Card
-        title="Optional Webcam Attention Signals (Supporting Indicator Only)"
+      {user?.role === 'ADMIN' && (
+        <>
+          <Card
+            title="Optional Webcam Attention Signals (Supporting Indicator Only)"
         subtitle={webcamData?.supporting_indicator_note || 'Disabled by default; no facial identity recognition, emotion inference, or raw video retention.'}
         action={
           <div className="flex items-center gap-2">
@@ -451,6 +454,8 @@ export function ApprovalsActivityPage({
           <EmptyState message={screenshotEnabled ? 'No disclosed screenshot captures logged yet during an active session.' : 'Disabled by default. Authorize under Directory & Privacy to test disclosed capture logging.'} />
         )}
       </Card>
+        </>
+      )}
       <EmployeeAuthenticityPanel />
     </div>
   );
