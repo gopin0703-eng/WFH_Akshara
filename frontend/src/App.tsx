@@ -298,7 +298,7 @@ function WorkspaceShell() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto p-6 pb-24">
           <Routes>
             <Route path="/" element={<OverviewPage dash={dash} analytics={analytics} tasks={tasks} approvals={approvals} onRefresh={refresh} />} />
             <Route path="/attendance" element={<AttendanceSchedulesPage dash={dash} />} />

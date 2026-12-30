@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck } from 'lucide-react';
 import { Badge, Card, EmptyState } from '../components/ui';
@@ -16,6 +16,11 @@ export function NotificationsPage({
   const { notify } = useAuth();
   const navigate = useNavigate();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+
+  useEffect(() => {
+    void onRefresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function markOneRead(id: number) {
     try {
