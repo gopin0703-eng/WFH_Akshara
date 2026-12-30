@@ -251,7 +251,7 @@ def set_role_permissions(role_name: str, payload: RolePermissionsIn, user: Emplo
 
 class WorkbookSyncIn(BaseModel):
     initial_password: str = Field(default="AksharaTemp!2026", min_length=8, max_length=128)
-    include_local_accounts: bool = False
+    include_local_accounts: bool = True
 
 
 class CleanupDemoIn(BaseModel):
@@ -285,7 +285,7 @@ def _run_workbook_employee_sync(
     api_key: str,
     actor_id: int | None = None,
     initial_password: str = "AksharaTemp!2026",
-    include_local_accounts: bool = False,
+    include_local_accounts: bool = True,
     timeout: float = 15.0,
 ) -> dict:
     target_url = api_url if api_url.endswith("/teams") else f"{api_url}/teams"

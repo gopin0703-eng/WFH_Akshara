@@ -88,7 +88,7 @@ def _issue_tokens(db: Session, emp: Employee, response: Response) -> dict:
     return {"access_token": access, "refresh_token": raw_refresh, "token_type": "bearer", "user": serialize_employee(emp)}
 
 
-def _verify_workbook_credentials(email: str, password: str) -> bool:
+def _verify_workbook_credentials(email: str, password: str) -> tuple[bool, dict | None]:
     """Verify company credentials against WORKBOOK_AUTH_URL when configured."""
     auth_url = (os.getenv("WORKBOOK_AUTH_URL") or "").strip()
     if not auth_url:
@@ -96,12 +96,16 @@ def _verify_workbook_credentials(email: str, password: str) -> bool:
         if wb_api and not wb_api.endswith("dummy.akshara.local") and "/api/v1/external" in wb_api:
             auth_url = f"{wb_api.split('/api/v1/external')[0]}/api/v1/auth/login"
     if not auth_url:
-        return False
+        return False, None
     try:
-        resp = httpx.post(auth_url, json={"email": email, "password": password}, timeout=8.0)
-        return resp.status_code == 200
+        resp = httpx.post(auth_url, json={"email": email, "password": password}, timeout=15.0)
+        if resp.status_code == 200:
+            body = resp.json()
+            user_obj = body.get("user") or (body.get("data") or {}).get("user") if isinstance(body, dict) else None
+            return True, user_obj if isinstance(user_obj, dict) else {}
+        return False, None
     except Exception:
-        return False
+        return False, None
 
 
 @router.post("/auth/login")
@@ -109,15 +113,38 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     client_ip = request.client.host if request.client else "unknown"
     login_rate_limiter.check_and_record(f"{client_ip}:{payload.email.lower()}")
 
-    emp = db.scalar(select(Employee).where(Employee.email == payload.email.lower()))
+    email_l = payload.email.strip().lower()
+    emp = db.scalar(select(Employee).where(Employee.email == email_l))
     local_ok = bool(emp and emp.active and verify_password(emp.password, payload.password))
-    if not local_ok and emp and emp.active and not emp.email.endswith(".example"):
-        if _verify_workbook_credentials(emp.email, payload.password):
-            emp.password = hash_password(payload.password)
-            local_ok = True
+
+    if not local_ok and not email_l.endswith(".example"):
+        wb_ok, wb_user = _verify_workbook_credentials(email_l, payload.password)
+        if wb_ok:
+            if emp and emp.active:
+                emp.password = hash_password(payload.password)
+                local_ok = True
+            elif not emp:
+                sys_role = str((wb_user or {}).get("systemRole") or "EMPLOYEE").upper()
+                mapped_role = sys_role if sys_role in ("ADMIN", "MANAGEMENT", "MANAGER", "EMPLOYEE") else "EMPLOYEE"
+                emp = Employee(
+                    name=str((wb_user or {}).get("name") or email_l.split("@")[0])[:120],
+                    email=email_l,
+                    password=hash_password(payload.password),
+                    role=mapped_role,
+                    department=str((wb_user or {}).get("department") or "General")[:100],
+                    designation=str((wb_user or {}).get("title") or "Associate")[:100],
+                    active=True,
+                    timezone="Asia/Kolkata",
+                    created_at=now_iso(),
+                    updated_at=now_iso(),
+                )
+                db.add(emp)
+                db.flush()
+                emp.employee_code = f"AK-{emp.id:04d}"
+                local_ok = True
 
     if not emp or not emp.active or not local_ok:
-        record_audit(db, actor_id=emp.id if emp else None, action="login_failed", entity_type="auth", entity_id=payload.email.lower(), ip_address=client_ip)
+        record_audit(db, actor_id=emp.id if emp else None, action="login_failed", entity_type="auth", entity_id=email_l, ip_address=client_ip)
         db.commit()
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
