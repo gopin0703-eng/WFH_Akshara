@@ -20,6 +20,10 @@ export function NotificationsPage({
 
   useEffect(() => {
     void onRefresh();
+    const timer = window.setInterval(() => {
+      void onRefresh();
+    }, 15000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -52,6 +56,12 @@ export function NotificationsPage({
         subtitle={`${unreadCount} unread notification(s) · Total ${notifications.length}`}
         action={
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => void onRefresh()}
+              className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Refresh
+            </button>
             <button
               onClick={() => setFilter('all')}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
