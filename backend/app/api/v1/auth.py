@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import os
 
+import httpx
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -86,13 +88,35 @@ def _issue_tokens(db: Session, emp: Employee, response: Response) -> dict:
     return {"access_token": access, "refresh_token": raw_refresh, "token_type": "bearer", "user": serialize_employee(emp)}
 
 
+def _verify_workbook_credentials(email: str, password: str) -> bool:
+    """Verify company credentials against WORKBOOK_AUTH_URL when configured."""
+    auth_url = (os.getenv("WORKBOOK_AUTH_URL") or "").strip()
+    if not auth_url:
+        wb_api = (os.getenv("WORKBOOK_API_URL") or "").strip()
+        if wb_api and not wb_api.endswith("dummy.akshara.local") and "/api/v1/external" in wb_api:
+            auth_url = f"{wb_api.split('/api/v1/external')[0]}/api/v1/auth/login"
+    if not auth_url:
+        return False
+    try:
+        resp = httpx.post(auth_url, json={"email": email, "password": password}, timeout=8.0)
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
 @router.post("/auth/login")
 def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
     login_rate_limiter.check_and_record(f"{client_ip}:{payload.email.lower()}")
 
     emp = db.scalar(select(Employee).where(Employee.email == payload.email.lower()))
-    if not emp or not emp.active or not verify_password(emp.password, payload.password):
+    local_ok = bool(emp and emp.active and verify_password(emp.password, payload.password))
+    if not local_ok and emp and emp.active and not emp.email.endswith(".example"):
+        if _verify_workbook_credentials(emp.email, payload.password):
+            emp.password = hash_password(payload.password)
+            local_ok = True
+
+    if not emp or not emp.active or not local_ok:
         record_audit(db, actor_id=emp.id if emp else None, action="login_failed", entity_type="auth", entity_id=payload.email.lower(), ip_address=client_ip)
         db.commit()
         raise HTTPException(status_code=401, detail="Invalid credentials")

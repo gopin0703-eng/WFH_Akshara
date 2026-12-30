@@ -4,8 +4,8 @@ import { useAuth } from '../context/AuthContext';
 
 export function LoginPage() {
   const { login } = useAuth();
-  const [email, setEmail] = useState('employee@akshara.example');
-  const [password, setPassword] = useState('DemoOnly!2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -27,34 +27,19 @@ export function LoginPage() {
         </div>
         <h1 className="mt-2 text-2xl font-bold text-slate-900">Work Intelligence</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Transparent, evidence-based remote work contribution platform (Local Demonstration).
+          Transparent, evidence-based remote work contribution platform.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-              Demo Role Account
-            </label>
-            <select
-              aria-label="Demo role"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-            >
-              <option value="employee@akshara.example">Employee (employee@akshara.example)</option>
-              <option value="manager@akshara.example">Manager (manager@akshara.example)</option>
-              <option value="management@akshara.example">Management (management@akshara.example)</option>
-              <option value="admin@akshara.example">Admin (admin@akshara.example)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <label htmlFor="login-email" className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               Email
             </label>
             <input
+              id="login-email"
               type="email"
               required
+              placeholder="name@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
@@ -62,12 +47,14 @@ export function LoginPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <label htmlFor="login-password" className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
               Password
             </label>
             <input
+              id="login-password"
               type="password"
               required
+              placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
