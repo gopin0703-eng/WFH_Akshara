@@ -819,6 +819,26 @@ def submit_authenticity_dispute(
     ev.explanation_status = "DISPUTED"
     db.add(dispute)
     db.flush()
+
+    # Notify Admins (and reporting manager) in the Notifications section
+    notify_ids = set(db.scalars(select(Employee.id).where(Employee.active == True, Employee.role == "ADMIN")))  # noqa: E712
+    if user.manager_id:
+        notify_ids.add(user.manager_id)
+    ts_now = now_iso()
+    for target_id in notify_ids:
+        if target_id == user.id:
+            continue
+        db.add(
+            Notification(
+                employee_id=target_id,
+                title="Activity Explanation Submitted",
+                message=f"{user.name} submitted an explanation ({payload.reason_category}): {payload.explanation[:120]}",
+                category="authenticity",
+                link_path="/authenticity",
+                created_at=ts_now,
+            )
+        )
+
     record_audit(
         db,
         actor_id=user.id,

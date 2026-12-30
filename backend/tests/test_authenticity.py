@@ -237,6 +237,10 @@ def test_feature_flag_rbac_dedup_presence_and_dispute_workflow(client: TestClien
     assert dispute.status_code == 201
     dispute_id = dispute.json()["id"]
 
+    # Admin receives notification for the submitted explanation
+    admin_notifs = client.get("/api/v1/notifications", headers=_hdr(admin_tok)).json()
+    assert any(n["title"] == "Activity Explanation Submitted" for n in admin_notifs)
+
     # Self-review blocked
     assert (
         client.post(
