@@ -190,6 +190,7 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
                 <thead className="border-b border-slate-200 uppercase text-slate-500">
                   <tr>
                     <th className="py-2">Date</th>
+                    <th className="py-2">Employee</th>
                     <th className="py-2">Emp ID</th>
                     <th className="py-2">Actual (m)</th>
                     <th className="py-2">Verified (m)</th>
@@ -202,6 +203,9 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
                   {attendance.slice(0, 50).map((a) => (
                     <tr key={a.id}>
                       <td className="py-2">{a.work_date}</td>
+                      <td className="py-2 font-medium text-slate-900">
+                        {dash?.people.find((p) => p.id === a.employee_id)?.name ?? '—'}
+                      </td>
                       <td className="py-2">#{a.employee_id}</td>
                       <td className="py-2">{a.actual_work_minutes}</td>
                       <td className="py-2">{a.verified_productive_minutes}</td>
