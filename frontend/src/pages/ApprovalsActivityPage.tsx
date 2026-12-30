@@ -4,6 +4,7 @@ import { Badge, Card, EmptyState } from '../components/ui';
 import { EmployeeAuthenticityPanel } from '../components/EmployeeAuthenticityPanel';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
+import { formatLocalDateTime } from '../utils/datetime';
 import type { ApprovalItem } from '../types';
 
 const REQUEST_TYPES = [
@@ -251,8 +252,8 @@ export function ApprovalsActivityPage({
               <p className="font-bold text-slate-900">{Math.round((hourlyDist.max_continuous_inactivity_seconds || 0) / 60)} min</p>
             </div>
             <div className="rounded-lg bg-slate-50 p-2.5">
-              <p className="text-slate-500">Last Interaction (UTC)</p>
-              <p className="font-bold text-slate-900">{hourlyDist.last_interaction_at ? hourlyDist.last_interaction_at.slice(11, 19) : '—'}</p>
+              <p className="text-slate-500">Last Interaction (Local)</p>
+              <p className="font-bold text-slate-900">{hourlyDist.last_interaction_at ? formatLocalDateTime(hourlyDist.last_interaction_at) : '—'}</p>
             </div>
           </div>
         )}
@@ -301,14 +302,14 @@ export function ApprovalsActivityPage({
                 <tbody className="divide-y divide-slate-100">
                   {activityEvents.slice(0, 30).map((ev) => (
                     <tr key={ev.id}>
-                      <td className="py-1.5">{ev.start_time.slice(0, 19).replace('T', ' ')}</td>
+                      <td className="py-1.5">{formatLocalDateTime(ev.start_time)}</td>
                       <td className="py-1.5 font-semibold">{ev.keyboard_count ?? 0}</td>
                       <td className="py-1.5">{ev.mouse_move_count ?? 0}</td>
                       <td className="py-1.5 font-semibold">{ev.mouse_click_count ?? 0}</td>
                       <td className="py-1.5">{ev.scroll_count ?? 0}</td>
                       <td className="py-1.5">{ev.active_seconds}s / {ev.idle_seconds}s</td>
                       <td className="py-1.5">{ev.continuous_inactivity_seconds ?? 0}s</td>
-                      <td className="py-1.5">{ev.last_interaction_at ? ev.last_interaction_at.slice(0, 19).replace('T', ' ') : '—'}</td>
+                      <td className="py-1.5">{ev.last_interaction_at ? formatLocalDateTime(ev.last_interaction_at) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -373,7 +374,7 @@ export function ApprovalsActivityPage({
             <table className="w-full text-left">
               <thead className="border-b border-slate-200 text-slate-500">
                 <tr>
-                  <th className="py-1.5">Timestamp (UTC)</th>
+                  <th className="py-1.5">Timestamp (Local)</th>
                   <th className="py-1.5">Face Present</th>
                   <th className="py-1.5">Face Visible</th>
                   <th className="py-1.5">Screen-Facing Gaze</th>
@@ -384,7 +385,7 @@ export function ApprovalsActivityPage({
               <tbody className="divide-y divide-slate-100">
                 {webcamData.events.slice(0, 20).map((w: any) => (
                   <tr key={w.id}>
-                    <td className="py-1.5">{w.recorded_at.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="py-1.5">{formatLocalDateTime(w.recorded_at)}</td>
                     <td className="py-1.5">{w.face_present ? 'Yes' : 'No'}</td>
                     <td className="py-1.5">{w.face_visible ? 'Yes' : 'No'}</td>
                     <td className="py-1.5">{w.screen_facing_gaze ? 'Yes' : 'No'}</td>
@@ -424,7 +425,7 @@ export function ApprovalsActivityPage({
             <table className="w-full text-left">
               <thead className="border-b border-slate-200 text-slate-500">
                 <tr>
-                  <th className="py-1.5">Captured (UTC)</th>
+                  <th className="py-1.5">Captured (Local)</th>
                   <th className="py-1.5">Trigger</th>
                   <th className="py-1.5">Interval</th>
                   <th className="py-1.5">Redacted</th>
@@ -435,7 +436,7 @@ export function ApprovalsActivityPage({
               <tbody className="divide-y divide-slate-100">
                 {screenshotData.events.slice(0, 20).map((s: any) => (
                   <tr key={s.id}>
-                    <td className="py-1.5">{s.captured_at.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="py-1.5">{formatLocalDateTime(s.captured_at)}</td>
                     <td className="py-1.5">{s.trigger_type}</td>
                     <td className="py-1.5">{s.interval_minutes}m</td>
                     <td className="py-1.5"><Badge tone="emerald">{s.sensitive_redaction_applied ? 'Yes' : 'No'}</Badge></td>

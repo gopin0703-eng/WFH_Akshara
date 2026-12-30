@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Badge, Card, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
+import { formatLocalDateTime } from '../utils/datetime';
 import type { DashboardData, NotificationItem } from '../types';
 
 export function AdminOrgPage({
@@ -509,7 +510,7 @@ export function AdminOrgPage({
                 <tbody className="divide-y divide-slate-100">
                   {auditLogs.slice(0, 40).map((al) => (
                     <tr key={al.id}>
-                      <td className="py-1.5">{al.created_at.slice(0, 19).replace('T', ' ')}</td>
+                      <td className="py-1.5">{formatLocalDateTime(al.created_at)}</td>
                       <td className="py-1.5">#{al.actor_id ?? 'system'}</td>
                       <td className="py-1.5 font-medium">{al.action}</td>
                       <td className="py-1.5">{al.entity_type} ({al.entity_id})</td>

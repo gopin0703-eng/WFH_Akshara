@@ -183,8 +183,8 @@ export function ActivityAuthenticityPage() {
   async function requestExplanation(eventId: number) {
     try {
       await apiClient.post(`/authenticity/events/${eventId}/request-explanation`);
+      setSelectedAnomaly(null);
       notify('Explanation request sent to employee.', 'success');
-      void openAnomalyDetail(eventId);
       void loadAll();
     } catch (err) {
       notify(extractErrorMessage(err), 'error');

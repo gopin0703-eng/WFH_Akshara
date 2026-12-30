@@ -283,7 +283,7 @@ function WorkspaceShell() {
         <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3.5">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              UTC Reporting Date: {dash?.date || day} · Evidence-Based Contribution Platform
+              Reporting Date: {dash?.date || day} (Local Time) · Evidence-Based Contribution Platform
             </p>
           </div>
           <div className="flex items-center gap-4">

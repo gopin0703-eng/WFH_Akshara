@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Badge, Card, EmptyState, fmtHours } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
+import { formatLocalDateTime } from '../utils/datetime';
 import type { DashboardData } from '../types';
 
 export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }) {
@@ -57,15 +58,15 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
 
   return (
     <div className="space-y-6">
-      <Card title="Today's Work Sessions" subtitle={`UTC Date: ${dash?.date ?? ''}`}>
+      <Card title="Today's Work Sessions" subtitle={`Reporting Date: ${dash?.date ?? ''}`}>
         {dash?.sessions.length ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="py-2">Employee</th>
-                  <th className="py-2">Check-in (UTC)</th>
-                  <th className="py-2">Check-out (UTC)</th>
+                  <th className="py-2">Check-in (Local)</th>
+                  <th className="py-2">Check-out (Local)</th>
                   <th className="py-2">Total</th>
                   <th className="py-2">Break</th>
                   <th className="py-2">Auto-Closed</th>
@@ -75,8 +76,8 @@ export function AttendanceSchedulesPage({ dash }: { dash: DashboardData | null }
                 {dash.sessions.map((s) => (
                   <tr key={s.id}>
                     <td className="py-2.5 font-medium">{dash.people.find((p) => p.id === s.employee_id)?.name ?? s.employee_id}</td>
-                    <td className="py-2.5 text-slate-600">{s.started.slice(0, 19).replace('T', ' ')}</td>
-                    <td className="py-2.5 text-slate-600">{s.ended ? s.ended.slice(0, 19).replace('T', ' ') : 'Open'}</td>
+                    <td className="py-2.5 text-slate-600">{formatLocalDateTime(s.started)}</td>
+                    <td className="py-2.5 text-slate-600">{s.ended ? formatLocalDateTime(s.ended) : 'Open'}</td>
                     <td className="py-2.5">{fmtHours(s.seconds)}</td>
                     <td className="py-2.5">{fmtHours(s.break_seconds)}</td>
                     <td className="py-2.5"><Badge tone={s.auto_closed ? 'blue' : 'slate'}>{s.auto_closed ? 'Yes' : 'No'}</Badge></td>
