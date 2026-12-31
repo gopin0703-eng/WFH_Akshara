@@ -199,7 +199,34 @@ def _in_active_call_or_meeting(db: Session, employee_id: int) -> bool:
     return rec is not None
 
 
+def _expire_stale_pending_checks(db: Session, employee_id: int | None = None) -> bool:
+    """Auto-expire stale PENDING presence checks whose timeout_seconds + 15s grace already elapsed."""
+    q = select(PresenceCheck).where(PresenceCheck.status == "PENDING")
+    if employee_id is not None:
+        q = q.where(PresenceCheck.employee_id == employee_id)
+    stale = list(db.scalars(q))
+    if not stale:
+        return False
+    now_dt = datetime.now(timezone.utc)
+    changed = False
+    for chk in stale:
+        try:
+            prompted_dt = datetime.fromisoformat(str(chk.prompted_at).replace("Z", "+00:00"))
+            if prompted_dt.tzinfo is None:
+                prompted_dt = prompted_dt.replace(tzinfo=timezone.utc)
+            grace = int(chk.timeout_seconds or 75) + 15
+            if now_dt > prompted_dt + timedelta(seconds=grace):
+                chk.status = "TIMED_OUT"
+                changed = True
+        except Exception:
+            continue
+    if changed:
+        db.flush()
+    return changed
+
+
 def _maybe_trigger_presence_check(db: Session, employee_id: int, session_id: int, cfg: dict, reason: str) -> PresenceCheck | None:
+    _expire_stale_pending_checks(db, employee_id)
     now_dt = datetime.now(timezone.utc)
     now_str = now_dt.isoformat()
 
@@ -408,22 +435,21 @@ def ingest_authenticity_summary(
     db.flush()
 
     presence_prompt = None
-    if result["classification"] == "SUSPICIOUS" and not corroborated:
-        # Trigger presence check if sustained (2+ suspicious windows in last 5 min)
-        recent_susp = list(
+    if result["classification"] in ("SUSPICIOUS", "IDLE") and not corroborated:
+        # Trigger presence check if sustained (2+ consecutive SUSPICIOUS or IDLE windows, ~2+ min)
+        target_cls = result["classification"]
+        recent_same = list(
             db.scalars(
                 select(ActivityAuthenticityEvent)
-                .where(
-                    ActivityAuthenticityEvent.employee_id == user.id,
-                    ActivityAuthenticityEvent.classification == "SUSPICIOUS",
-                )
+                .where(ActivityAuthenticityEvent.employee_id == user.id)
                 .order_by(ActivityAuthenticityEvent.id.desc())
                 .limit(2)
             )
         )
-        if len(recent_susp) >= 2:
+        if len(recent_same) >= 2 and all(e.classification == target_cls for e in recent_same):
+            reason = result["anomaly_category"] if target_cls == "SUSPICIOUS" else "SUSTAINED_IDLE"
             presence_prompt = _maybe_trigger_presence_check(
-                db, user.id, active_session.id, cfg, result["anomaly_category"]
+                db, user.id, active_session.id, cfg, reason
             )
 
     db.commit()
@@ -438,6 +464,8 @@ def ingest_authenticity_summary(
 @router.get("/my")
 def my_authenticity_records(user: Employee = Depends(get_current_user), db: Session = Depends(get_db)):
     cfg = get_authenticity_config(db)
+    if _expire_stale_pending_checks(db, user.id):
+        db.commit()
     events = list(
         db.scalars(
             select(ActivityAuthenticityEvent)
