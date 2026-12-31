@@ -236,9 +236,6 @@ export function ActivityAuthenticityPage() {
     }
     return a.employee_name.localeCompare(b.employee_name);
   });
-  const activeEmployeeNames = sortedEmployees
-    .filter((e) => e.latest_status === 'ACTIVE')
-    .map((e) => e.employee_name);
 
   return (
     <div className="space-y-6">
@@ -300,11 +297,6 @@ export function ActivityAuthenticityPage() {
                 <Icon className="h-4 w-4 text-blue-600" />
               </div>
               <p className="mt-1.5 text-2xl font-bold text-slate-900">{val}</p>
-              {label === 'Currently Active' && activeEmployeeNames.length > 0 && (
-                <p className="mt-1 truncate text-[11px] font-medium text-emerald-700" title={activeEmployeeNames.join(', ')}>
-                  {activeEmployeeNames.join(', ')}
-                </p>
-              )}
             </div>
           ))}
         </div>
