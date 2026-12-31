@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import time
+import unicodedata
 from typing import Any
 
 import httpx
@@ -91,11 +93,16 @@ def _extract_content(item: dict[str, Any], fallback_title: str) -> str:
 
 
 def _extract_pdf_text(raw_bytes: bytes) -> str:
-    """Extract plain text from PDF bytes using pypdf, returning empty string on failure."""
+    """Extract and normalize plain text from PDF bytes using pypdf, returning empty string on failure."""
     try:
         reader = PdfReader(io.BytesIO(raw_bytes))
         pages = [page.extract_text() or "" for page in reader.pages]
-        return "\n\n".join(p.strip() for p in pages if p.strip()).strip()
+        raw_text = "\n\n".join(p.strip() for p in pages if p.strip()).strip()
+        if not raw_text:
+            return ""
+        # Normalize ligatures (ﬁ -> fi, ﬃ -> ffi, ﬂ -> fl) and non-breaking spaces
+        normalized = unicodedata.normalize("NFKC", raw_text).replace("\xa0", " ")
+        return re.sub(r"[ \t]+", " ", normalized).strip()
     except Exception:
         return ""
 
@@ -284,35 +291,55 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
         return []
 
 
-def search_external_portal(query: str, limit: int = 8) -> list[dict[str, Any]]:
-    """Query the portal's /search endpoint so PDF-backed docs matching inside their body are surfaced."""
+def search_external_portal(query_tokens: list[str] | str, limit: int = 8) -> list[dict[str, Any]]:
+    """Query the portal's /search endpoint using extracted keywords so PDF-backed docs are surfaced."""
     base_url, api_key = _get_credentials()
-    if not base_url or not api_key or not query.strip():
+    if not base_url or not api_key:
+        return []
+    if isinstance(query_tokens, str):
+        keywords = [query_tokens.strip()[:80]] if query_tokens.strip() else []
+    else:
+        # Query top 2 longest/most specific keywords individually so substring /search succeeds
+        seen_kw: set[str] = set()
+        keywords = []
+        for tok in sorted(query_tokens, key=len, reverse=True):
+            if tok not in seen_kw and len(tok) >= 3:
+                seen_kw.add(tok)
+                keywords.append(tok)
+            if len(keywords) >= 2:
+                break
+    if not keywords:
         return []
     try:
         from urllib.parse import quote
-        q_enc = quote(query.strip()[:120])
+        results: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
         with httpx.Client(timeout=4.0, follow_redirects=True) as client:
-            resp = client.get(f"{base_url}/search?q={q_enc}&limit={limit}", headers={"X-API-Key": api_key})
-            resp.raise_for_status()
-            payload = resp.json()
-            data = payload.get("data", payload) if isinstance(payload, dict) else payload
-            results: list[dict[str, Any]] = []
-            items: list[dict[str, Any]] = []
-            if isinstance(data, list):
-                items = data
-            elif isinstance(data, dict):
-                for key in ("documents", "results", "items"):
-                    if isinstance(data.get(key), list):
-                        items.extend(data[key])
-            for item in items:
-                if not isinstance(item, dict):
+            for kw in keywords:
+                q_enc = quote(kw)
+                try:
+                    resp = client.get(f"{base_url}/search?q={q_enc}&limit={limit}", headers={"X-API-Key": api_key})
+                    resp.raise_for_status()
+                    payload = resp.json()
+                except Exception:
                     continue
-                slug = str(item.get("slug") or item.get("id") or "").strip()
-                norm = _normalize_document(item, pdf_text=_PDF_TEXT_CACHE.get(slug, ""))
-                if norm:
-                    results.append(norm)
-            return results
+                data = payload.get("data", payload) if isinstance(payload, dict) else payload
+                items: list[dict[str, Any]] = []
+                if isinstance(data, list):
+                    items = data
+                elif isinstance(data, dict):
+                    for key in ("documents", "results", "items"):
+                        if isinstance(data.get(key), list):
+                            items.extend(data[key])
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    slug = str(item.get("slug") or item.get("id") or "").strip()
+                    norm = _normalize_document(item, pdf_text=_PDF_TEXT_CACHE.get(slug, ""))
+                    if norm and norm["id"] not in seen_ids:
+                        seen_ids.add(norm["id"])
+                        results.append(norm)
+        return results
     except Exception:
         return []
 

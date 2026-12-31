@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, X, Send } from 'lucide-react';
 import { apiClient, extractErrorMessage } from '../services/api';
 
@@ -20,6 +20,7 @@ export function SopChatbot() {
   const [category, setCategory] = useState<'All' | 'SOP' | 'Announcement'>('All');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 1,
@@ -27,6 +28,12 @@ export function SopChatbot() {
       text: 'Hi! Ask me anything about Akshara HR policies, leave policy, POSH policy, WFH SOPs, or latest announcements.',
     },
   ]);
+
+  useEffect(() => {
+    if (open) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, busy, open]);
 
   async function askQuestion(queryText: string) {
     const q = queryText.trim();
@@ -141,6 +148,7 @@ export function SopChatbot() {
               </div>
             ))}
             {busy && <p className="text-xs italic text-slate-400">Reading company policies & SOPs...</p>}
+            <div ref={messagesEndRef} />
           </div>
 
           {/* Input Bar */}

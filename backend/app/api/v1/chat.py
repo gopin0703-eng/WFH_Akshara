@@ -171,7 +171,7 @@ def _tokenize(text: str) -> list[str]:
     return tokens
 
 
-def _chunk_text(text: str, chunk_size: int = 700, overlap: int = 120) -> list[str]:
+def _chunk_text(text: str, chunk_size: int = 900, overlap: int = 160) -> list[str]:
     """Split long document or PDF text into overlapping passage chunks for RAG."""
     cleaned = re.sub(r"\n{3,}", "\n\n", text.strip())
     if not cleaned:
@@ -284,6 +284,7 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
             enriched["total_chunks"] = c["total_chunks"]
             enriched["rag_chunks_searched"] = total_chunks
             enriched["rag_docs_indexed"] = len(docs)
+            enriched["_bm25_score"] = bm25
             best_per_doc[d["id"]] = (score, enriched)
 
     ranked = sorted(
@@ -293,16 +294,17 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
     )
     top_docs = [item for _, item in ranked[:top_k]]
 
-    # Merge portal full-text /search hits so PDF-backed docs (handbooks, manuals, circulars, etc.) are included
+    # Merge portal full-text /search hits using extracted keywords so PDF-backed docs are included
     if category != "Announcement" and tokens:
         seen_ids = {d["id"] for d in top_docs}
-        for hit in search_external_portal(query, limit=5):
+        for hit in search_external_portal(tokens, limit=6):
             if hit["id"] not in seen_ids:
                 hit["matched_excerpt"] = str(hit.get("content") or "")
                 hit["chunk_index"] = 1
                 hit["total_chunks"] = 1
                 hit["rag_chunks_searched"] = total_chunks
                 hit["rag_docs_indexed"] = len(docs)
+                hit["_bm25_score"] = 1.0
                 top_docs.append(hit)
                 seen_ids.add(hit["id"])
 
@@ -314,7 +316,7 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
             doc_chunks = _chunk_text(str(d.get("content") or ""))
             if len(doc_chunks) > d.get("total_chunks", 1):
                 extra_chunks += len(doc_chunks) - d.get("total_chunks", 1)
-            if len(doc_chunks) > 1 and tokens:
+            if doc_chunks and tokens:
                 best_ch = max(
                     enumerate(doc_chunks),
                     key=lambda pair: sum(1 for tok in tokens if tok in pair[1].lower()),
@@ -322,10 +324,18 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
                 d["matched_excerpt"] = best_ch[1]
                 d["chunk_index"] = best_ch[0] + 1
                 d["total_chunks"] = len(doc_chunks)
+            elif doc_chunks:
+                d["matched_excerpt"] = doc_chunks[0]
+                d["chunk_index"] = 1
+                d["total_chunks"] = len(doc_chunks)
         if extra_chunks > 0:
             for d in top_docs:
                 d["rag_chunks_searched"] = total_chunks + extra_chunks
         if tokens and not wants_latest:
+            for d in top_docs:
+                body_hits = sum(1 for tok in tokens if tok in str(d.get("matched_excerpt") or d.get("content") or "").lower())
+                title_hits = sum(2 for tok in tokens if tok in str(d.get("title") or "").lower())
+                d["_bm25_score"] = max(float(d.get("_bm25_score") or 0.0), float(body_hits + title_hits))
             top_docs.sort(
                 key=lambda d: (
                     sum(2 for tok in tokens if tok in str(d.get("title") or "").lower())
@@ -333,6 +343,11 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
                 ),
                 reverse=True,
             )
+
+    # Anti-hallucination gate: if no document had any meaningful lexical match and user didn't ask for latest, return empty
+    if tokens and not wants_latest:
+        matched_docs = [d for d in top_docs if float(d.get("_bm25_score") or 0.0) > 0.0]
+        return matched_docs[:top_k]
     return top_docs[:top_k]
 
 
@@ -417,16 +432,18 @@ def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
         parts = re.split(r"(?<=[.!?])\s+|\n+", raw_text)
         for s_idx, sent in enumerate(parts):
             clean = re.sub(r"\s+", " ", sent).lstrip("•●-* ").strip()
-            if len(clean) < 20 or clean.lower() in seen_sent:
+            # Skip short non-informative headings (e.g. "Module 5 — Dress Code", "Objective", "Prevention")
+            is_heading = len(clean.split()) <= 6 and not clean.endswith((".", "!", "?"))
+            if len(clean) < 18 or is_heading or clean.lower() in seen_sent:
                 continue
             seen_sent.add(clean.lower())
             s_tokens = set(_tokenize(clean))
             overlap = len(query_tokens & s_tokens) if query_tokens else 1
-            score = overlap * 3.0 + (1.0 if doc_idx == 0 else 0.0) - (s_idx * 0.05)
+            score = overlap * 3.0 + (2.0 if doc_idx == 0 else 0.0) - (s_idx * 0.04)
             candidate_sentences.append((score, doc_idx * 100 + s_idx, clean))
 
     candidate_sentences.sort(key=lambda x: x[0], reverse=True)
-    chosen = sorted(candidate_sentences[:4], key=lambda x: x[1])
+    chosen = sorted(candidate_sentences[:5], key=lambda x: x[1])
 
     if chosen:
         if len(chosen) == 1:
