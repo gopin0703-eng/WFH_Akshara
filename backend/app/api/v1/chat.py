@@ -406,14 +406,17 @@ def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:
     seen_sent: set[str] = set()
     for doc_idx, m in enumerate(matches[:2]):
         raw_text = str(m.get("matched_excerpt") or m.get("content") or "")
-        # Only include second doc if it has meaningful overlap with the query
-        if doc_idx == 1 and query_tokens:
-            doc_tokens = set(_tokenize(f"{m['title']} {raw_text}"))
-            if len(query_tokens & doc_tokens) == 0:
+        # Only include second doc if the primary doc had fewer than 3 sentences and the second overlaps well
+        if doc_idx == 1:
+            if len(candidate_sentences) >= 3:
                 continue
+            if query_tokens:
+                doc_tokens = set(_tokenize(f"{m['title']} {raw_text}"))
+                if len(query_tokens & doc_tokens) == 0:
+                    continue
         parts = re.split(r"(?<=[.!?])\s+|\n+", raw_text)
         for s_idx, sent in enumerate(parts):
-            clean = re.sub(r"\s+", " ", sent).strip()
+            clean = re.sub(r"\s+", " ", sent).lstrip("•●-* ").strip()
             if len(clean) < 20 or clean.lower() in seen_sent:
                 continue
             seen_sent.add(clean.lower())
