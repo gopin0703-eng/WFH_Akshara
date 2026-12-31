@@ -130,6 +130,7 @@ export function ApprovalsActivityPage({
 
   return (
     <div className="space-y-6">
+      {user?.role !== 'ADMIN' && (
       <Card title="Submit Correction or Explanation Request" subtitle="Clarify unverified intervals, technical interruptions, or attendance">
         <form onSubmit={submitRequest} className="grid grid-cols-1 gap-3 sm:grid-cols-6">
           <select
@@ -177,6 +178,7 @@ export function ApprovalsActivityPage({
           </button>
         </form>
       </Card>
+      )}
 
       <Card title={`Approval Queue & History (${approvals.length})`}>
         {approvals.length ? (
