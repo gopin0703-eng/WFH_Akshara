@@ -224,6 +224,21 @@ export function ActivityAuthenticityPage() {
   }
 
   const departments = Array.from(new Set(employees.map((e) => e.department).filter(Boolean)));
+  const statusRank: Record<string, number> = { ACTIVE: 0, SUSPICIOUS: 1, IDLE: 2, UNVERIFIED: 3 };
+  const sortedEmployees = [...employees].sort((a, b) => {
+    const rDiff = (statusRank[a.latest_status] ?? 9) - (statusRank[b.latest_status] ?? 9);
+    if (rDiff !== 0) return rDiff;
+    if (b.validated_active_minutes !== a.validated_active_minutes) {
+      return b.validated_active_minutes - a.validated_active_minutes;
+    }
+    if (b.online_minutes !== a.online_minutes) {
+      return b.online_minutes - a.online_minutes;
+    }
+    return a.employee_name.localeCompare(b.employee_name);
+  });
+  const activeEmployeeNames = sortedEmployees
+    .filter((e) => e.latest_status === 'ACTIVE')
+    .map((e) => e.employee_name);
 
   return (
     <div className="space-y-6">
@@ -285,6 +300,11 @@ export function ActivityAuthenticityPage() {
                 <Icon className="h-4 w-4 text-blue-600" />
               </div>
               <p className="mt-1.5 text-2xl font-bold text-slate-900">{val}</p>
+              {label === 'Currently Active' && activeEmployeeNames.length > 0 && (
+                <p className="mt-1 truncate text-[11px] font-medium text-emerald-700" title={activeEmployeeNames.join(', ')}>
+                  {activeEmployeeNames.join(', ')}
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -367,14 +387,14 @@ export function ActivityAuthenticityPage() {
                     Loading activity authenticity records...
                   </td>
                 </tr>
-              ) : employees.length === 0 ? (
+              ) : sortedEmployees.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="px-4 py-6 text-center text-slate-400">
                     No monitored employees match the current filters.
                   </td>
                 </tr>
               ) : (
-                employees.map((row) => (
+                sortedEmployees.map((row) => (
                   <tr key={row.employee_id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 font-medium text-slate-900">
                       {row.employee_name}{' '}
