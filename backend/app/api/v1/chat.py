@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...core.database import get_db, now_iso
 from ...integrations.akshara_docs import (
+    enrich_docs_with_pdfs,
     fetch_external_document_pdf,
     get_external_akshara_docs,
     get_external_akshara_status,
@@ -276,7 +277,28 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
         key=lambda pair: (pair[0], str(pair[1].get("updatedAt") or "")),
         reverse=True,
     )
-    return [item for _, item in ranked[:top_k]]
+    top_docs = [item for _, item in ranked[:top_k]]
+
+    # On-demand PDF extraction for top matching external documents, then re-chunk best passage
+    if any(d.get("external_slug") for d in top_docs):
+        enrich_docs_with_pdfs(top_docs, max_fetch=3)
+        extra_chunks = 0
+        for d in top_docs:
+            doc_chunks = _chunk_text(str(d.get("content") or ""))
+            if len(doc_chunks) > d.get("total_chunks", 1):
+                extra_chunks += len(doc_chunks) - d.get("total_chunks", 1)
+            if len(doc_chunks) > 1 and tokens:
+                best_ch = max(
+                    enumerate(doc_chunks),
+                    key=lambda pair: sum(1 for tok in tokens if tok in pair[1].lower()),
+                )
+                d["matched_excerpt"] = best_ch[1]
+                d["chunk_index"] = best_ch[0] + 1
+                d["total_chunks"] = len(doc_chunks)
+        if extra_chunks > 0:
+            for d in top_docs:
+                d["rag_chunks_searched"] = total_chunks + extra_chunks
+    return top_docs
 
 
 def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:

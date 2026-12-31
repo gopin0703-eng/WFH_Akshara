@@ -24,16 +24,30 @@ _CACHE: dict[str, Any] = {
 }
 
 
+_PDF_TEXT_CACHE: dict[str, str] = {}
+
+
 def clear_akshara_docs_cache() -> None:
     """Reset the in-memory external documents cache (used in tests or manual refresh)."""
     _CACHE["expires_at"] = 0.0
     _CACHE["docs"] = []
     _CACHE["status"] = "unconfigured"
+    _PDF_TEXT_CACHE.clear()
 
 
 def _get_credentials() -> tuple[str | None, str | None]:
-    base_url = (os.getenv("AKSHARA_DOCS_API_BASE_URL") or settings.AKSHARA_DOCS_API_BASE_URL or "").strip().rstrip("/")
-    api_key = (os.getenv("AKSHARA_DOCS_API_KEY") or settings.AKSHARA_DOCS_API_KEY or "").strip()
+    base_url = (
+        os.getenv("AKSHARA_DOCS_API_BASE_URL")
+        or os.getenv("AKSHARA_API_BASE_URL")
+        or settings.AKSHARA_DOCS_API_BASE_URL
+        or ""
+    ).strip().rstrip("/")
+    api_key = (
+        os.getenv("AKSHARA_DOCS_API_KEY")
+        or os.getenv("AKSHARA_API_KEY")
+        or settings.AKSHARA_DOCS_API_KEY
+        or ""
+    ).strip()
     return (base_url or None), (api_key or None)
 
 
@@ -179,23 +193,12 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
 
     headers = {"X-API-Key": api_key}
     collected: list[dict[str, Any]] = []
-    fetch_pdfs = os.getenv("AKSHARA_DOCS_FETCH_PDFS", "true").lower() == "true"
-    max_pdfs = int(os.getenv("AKSHARA_DOCS_MAX_PDF_FETCH", "25"))
-    pdf_fetches = 0
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
             for item in _fetch_json(client, f"{base_url}/documents?limit=100", headers):
-                pdf_text = ""
                 slug = str(item.get("slug") or item.get("id") or "").strip()
-                if fetch_pdfs and slug and pdf_fetches < max_pdfs:
-                    try:
-                        pdf_resp = client.get(f"{base_url}/documents/{slug}/file", headers=headers)
-                        if pdf_resp.status_code == 200 and pdf_resp.content:
-                            pdf_text = _extract_pdf_text(pdf_resp.content)
-                        pdf_fetches += 1
-                    except Exception:
-                        pass
-                norm = _normalize_document(item, pdf_text=pdf_text)
+                cached_pdf = _PDF_TEXT_CACHE.get(slug, "")
+                norm = _normalize_document(item, pdf_text=cached_pdf)
                 if norm:
                     collected.append(norm)
 
@@ -208,12 +211,24 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
                 pass
 
             try:
-                for item in _fetch_json(client, f"{base_url}/faqs?page=1&limit=50", headers):
-                    norm = _normalize_faq(item)
-                    if norm:
-                        collected.append(norm)
+                sections = _fetch_json(client, f"{base_url}/faqs/sections", headers)
+                for sec in sections:
+                    sec_title = str(sec.get("title") or "").strip()
+                    for faq in sec.get("faqs") or []:
+                        if isinstance(faq, dict):
+                            if sec_title and not faq.get("tags"):
+                                faq = {**faq, "tags": [sec_title]}
+                            norm = _normalize_faq(faq)
+                            if norm:
+                                collected.append(norm)
             except Exception:
-                pass
+                try:
+                    for item in _fetch_json(client, f"{base_url}/faqs?page=1&limit=50", headers):
+                        norm = _normalize_faq(item)
+                        if norm:
+                            collected.append(norm)
+                except Exception:
+                    pass
 
         ttl = int(os.getenv("AKSHARA_DOCS_CACHE_TTL_SEC") or settings.AKSHARA_DOCS_CACHE_TTL_SEC)
         _CACHE["docs"] = collected
@@ -221,7 +236,6 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
         _CACHE["status"] = "connected"
         return list(collected)
     except httpx.HTTPStatusError as exc:
-        # Back off for 60s when upstream returns 503 API_KEY_NOT_CONFIGURED or 429
         _CACHE["docs"] = []
         _CACHE["expires_at"] = now + 60.0
         _CACHE["status"] = f"upstream_error_{exc.response.status_code}"
@@ -231,6 +245,41 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
         _CACHE["expires_at"] = now + 60.0
         _CACHE["status"] = "unreachable"
         return []
+
+
+def enrich_docs_with_pdfs(docs: list[dict[str, Any]], max_fetch: int = 3) -> None:
+    """On-demand PDF text extraction for top matching external documents (cached in memory)."""
+    base_url, api_key = _get_credentials()
+    if not base_url or not api_key:
+        return
+    if os.getenv("AKSHARA_DOCS_FETCH_PDFS", "true").lower() != "true":
+        return
+
+    headers = {"X-API-Key": api_key}
+    fetched = 0
+    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+        for d in docs:
+            if fetched >= max_fetch:
+                break
+            slug = str(d.get("external_slug") or "").strip()
+            if not slug:
+                continue
+            if slug in _PDF_TEXT_CACHE:
+                pdf_text = _PDF_TEXT_CACHE[slug]
+            else:
+                try:
+                    resp = client.get(f"{base_url}/documents/{slug}/file", headers=headers)
+                    if resp.status_code == 200 and resp.content:
+                        pdf_text = _extract_pdf_text(resp.content)
+                        _PDF_TEXT_CACHE[slug] = pdf_text
+                    else:
+                        pdf_text = ""
+                    fetched += 1
+                except Exception:
+                    pdf_text = ""
+            if pdf_text and pdf_text not in str(d.get("content") or ""):
+                meta = str(d.get("content") or "").strip()
+                d["content"] = f"{meta}\n\n{pdf_text}" if meta and meta != d.get("title") else pdf_text
 
 
 def get_external_akshara_status() -> dict[str, Any]:
