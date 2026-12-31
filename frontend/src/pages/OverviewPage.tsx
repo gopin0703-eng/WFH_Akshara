@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Play, Coffee, RotateCcw, Square, Shield } from 'lucide-react';
+import { Play, Coffee, RotateCcw, Square, Shield, Download, RefreshCw } from 'lucide-react';
 import { Badge, Card, EmptyState, StatCard, fmtHours } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, extractErrorMessage } from '../services/api';
@@ -32,23 +32,36 @@ export function OverviewPage({
   const [busy, setBusy] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [agentConnected, setAgentConnected] = useState<boolean | null>(null);
+  const [probingAgent, setProbingAgent] = useState(false);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+
+  const agentDownloadUrl = (import.meta.env.VITE_DESKTOP_AGENT_DOWNLOAD_URL as string | undefined)?.trim() || '';
+
+  async function probeAgent(): Promise<boolean> {
+    setProbingAgent(true);
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1200);
+      const resp = await fetch('http://127.0.0.1:47821/health', { signal: ctrl.signal });
+      clearTimeout(t);
+      setAgentConnected(resp.ok);
+      return resp.ok;
+    } catch {
+      setAgentConnected(false);
+      return false;
+    } finally {
+      setProbingAgent(false);
+    }
+  }
 
   useEffect(() => {
     if (!['EMPLOYEE', 'MANAGER'].includes(user?.role || '')) return;
     let cancelled = false;
-    async function probeAgent() {
-      try {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 1200);
-        const resp = await fetch('http://127.0.0.1:47821/health', { signal: ctrl.signal });
-        clearTimeout(t);
-        if (!cancelled) setAgentConnected(resp.ok);
-      } catch {
-        if (!cancelled) setAgentConnected(false);
-      }
-    }
-    probeAgent();
-    const timer = setInterval(probeAgent, 15000);
+    const runProbe = async () => {
+      if (!cancelled) await probeAgent();
+    };
+    void runProbe();
+    const timer = setInterval(runProbe, 15000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -189,12 +202,64 @@ export function OverviewPage({
                   Transparent Session Boundary
                 </p>
                 <p>Activity collection runs only while started and stops automatically at shift completion.</p>
-                <p className="mt-1 text-[11px]">
-                  Desktop Agent:{' '}
-                  <span className={agentConnected ? 'font-semibold text-emerald-700' : 'font-medium text-amber-700'}>
-                    {agentConnected ? 'Connected (Auto-sync active)' : 'Not detected on this PC (auto-launches on Start Work if installed)'}
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span>
+                    Desktop Agent:{' '}
+                    <span className={agentConnected ? 'font-semibold text-emerald-700' : 'font-medium text-amber-700'}>
+                      {agentConnected ? 'Connected (Auto-sync active)' : 'Not detected on this PC'}
+                    </span>
                   </span>
-                </p>
+                  {agentConnected === false && (
+                    <>
+                      {agentDownloadUrl ? (
+                        <a
+                          href={agentDownloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                        >
+                          <Download className="h-3 w-3" />
+                          Download Desktop Agent (.exe)
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setShowInstallHelp((v) => !v)}
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                        >
+                          <Download className="h-3 w-3" />
+                          Download Desktop Agent
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void probeAgent()}
+                        disabled={probingAgent}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${probingAgent ? 'animate-spin' : ''}`} />
+                        {probingAgent ? 'Checking...' : 'Reconnect'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowInstallHelp((v) => !v)}
+                        className="text-[11px] font-medium text-blue-700 underline hover:text-blue-800"
+                      >
+                        {showInstallHelp ? 'Hide setup guide' : 'Setup instructions'}
+                      </button>
+                    </>
+                  )}
+                </div>
+                {agentConnected === false && showInstallHelp && (
+                  <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 text-[11px] text-slate-700">
+                    <p className="font-semibold text-slate-900">Windows Desktop Agent Installation:</p>
+                    <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+                      <li>Run the <strong>Akshara Work Intelligence Agent Setup.exe</strong> installer (registers <code>akshara-agent://</code> and creates Desktop/Start Menu shortcuts).</li>
+                      <li>Open the installed app once or click <strong>Start Work</strong> above to auto-launch and sync your session.</li>
+                      <li>Click <strong>Reconnect</strong> to verify the companion status turns green.</li>
+                    </ol>
+                  </div>
+                )}
               </div>
             </div>
 

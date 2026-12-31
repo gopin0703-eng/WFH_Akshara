@@ -1,14 +1,58 @@
 {
   "name": "akshara-desktop",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Akshara Work Intelligence Desktop Agent — Transparent work-session & activity authenticity companion",
+  "author": "Akshara Enterprises",
   "private": true,
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/smoke.test.cjs"
+    "test": "node tests/smoke.test.cjs",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.akshara.workintelligence.agent",
+    "productName": "Akshara Work Intelligence Agent",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "protocols": [
+      {
+        "name": "Akshara Work Intelligence Agent",
+        "schemes": [
+          "akshara-agent"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Akshara Work Intelligence Agent",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": true
+    }
   },
   "devDependencies": {
-    "electron": "^39.0.0"
+    "electron": "^39.0.0",
+    "electron-builder": "^26.18.0"
   },
   "allowScripts": {
     "electron@39.8.10": true
