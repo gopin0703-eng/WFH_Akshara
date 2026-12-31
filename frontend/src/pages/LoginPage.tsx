@@ -1,18 +1,28 @@
 import React, { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { extractErrorMessage } from '../services/api';
 
 export function LoginPage() {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setErrorMsg('');
     try {
       await login(email, password);
+    } catch (err) {
+      const detail = extractErrorMessage(err);
+      if (detail.toLowerCase().includes('invalid') || detail.includes('401') || detail.toLowerCase().includes('unauthorized')) {
+        setErrorMsg('Invalid credentials. Please check your email and password and try again.');
+      } else {
+        setErrorMsg(detail || 'Unable to sign in. Please try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -60,6 +70,16 @@ export function LoginPage() {
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-700"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
           <button
             type="submit"
