@@ -18,6 +18,7 @@ from ...integrations.akshara_docs import (
     fetch_external_document_pdf,
     get_external_akshara_docs,
     get_external_akshara_status,
+    search_external_portal,
 )
 from ...models.entities import Employee, PrivacyNotice, SopAnnouncement
 from ...security.audit import record_audit
@@ -292,9 +293,22 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
     )
     top_docs = [item for _, item in ranked[:top_k]]
 
-    # On-demand PDF extraction for top matching external documents, then re-chunk best passage
+    # Merge portal full-text /search hits so PDF-backed docs (handbooks, manuals, circulars, etc.) are included
+    if category != "Announcement" and tokens:
+        seen_ids = {d["id"] for d in top_docs}
+        for hit in search_external_portal(query, limit=5):
+            if hit["id"] not in seen_ids:
+                hit["matched_excerpt"] = str(hit.get("content") or "")
+                hit["chunk_index"] = 1
+                hit["total_chunks"] = 1
+                hit["rag_chunks_searched"] = total_chunks
+                hit["rag_docs_indexed"] = len(docs)
+                top_docs.append(hit)
+                seen_ids.add(hit["id"])
+
+    # On-demand PDF extraction for top matching external documents, then re-chunk & re-rank by body match
     if any(d.get("external_slug") for d in top_docs):
-        enrich_docs_with_pdfs(top_docs, max_fetch=3)
+        enrich_docs_with_pdfs(top_docs, max_fetch=5)
         extra_chunks = 0
         for d in top_docs:
             doc_chunks = _chunk_text(str(d.get("content") or ""))
@@ -311,7 +325,15 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
         if extra_chunks > 0:
             for d in top_docs:
                 d["rag_chunks_searched"] = total_chunks + extra_chunks
-    return top_docs
+        if tokens and not wants_latest:
+            top_docs.sort(
+                key=lambda d: (
+                    sum(2 for tok in tokens if tok in str(d.get("title") or "").lower())
+                    + sum(1 for tok in tokens if tok in str(d.get("matched_excerpt") or d.get("content") or "").lower())
+                ),
+                reverse=True,
+            )
+    return top_docs[:top_k]
 
 
 def _synthesize_with_llm(query: str, matches: list[dict]) -> tuple[str, str]:

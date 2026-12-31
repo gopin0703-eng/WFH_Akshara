@@ -172,6 +172,28 @@ def _normalize_faq(item: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _normalize_term(item: dict[str, Any]) -> dict[str, Any] | None:
+    term = str(item.get("term") or item.get("title") or item.get("name") or "").strip()
+    definition = str(item.get("definition") or item.get("description") or item.get("content") or "").strip()
+    if not term or not definition:
+        return None
+    raw_id = str(item.get("id") or item.get("slug") or term)
+    updated = str(item.get("updatedAt") or item.get("createdAt") or "2026-12-01T00:00:00+00:00")
+    return {
+        "id": _stable_external_id("term", raw_id),
+        "title": f"Term: {term}",
+        "category": "SOP",
+        "content": definition,
+        "tags": _extract_tags(item, ["term", "glossary", "external"]),
+        "link_path": "",
+        "external_slug": "",
+        "has_pdf": False,
+        "publishedAt": updated,
+        "updatedAt": updated,
+        "source": "akshara_external",
+    }
+
+
 def _fetch_json(client: httpx.Client, url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
     resp = client.get(url, headers=headers)
     resp.raise_for_status()
@@ -195,12 +217,19 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
     collected: list[dict[str, Any]] = []
     try:
         with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-            for item in _fetch_json(client, f"{base_url}/documents?limit=100", headers):
-                slug = str(item.get("slug") or item.get("id") or "").strip()
-                cached_pdf = _PDF_TEXT_CACHE.get(slug, "")
-                norm = _normalize_document(item, pdf_text=cached_pdf)
-                if norm:
-                    collected.append(norm)
+            # Fetch all document types (Policy, Guideline, Procedure, Form, Handbook, Circular, Notice, Manual, Other)
+            page_items = _fetch_json(client, f"{base_url}/documents?limit=100", headers)
+            for page_num in range(1, 6):
+                if page_num > 1:
+                    if len(page_items) < 100:
+                        break
+                    page_items = _fetch_json(client, f"{base_url}/documents?page={page_num}&limit=100", headers)
+                for item in page_items:
+                    slug = str(item.get("slug") or item.get("id") or "").strip()
+                    cached_pdf = _PDF_TEXT_CACHE.get(slug, "")
+                    norm = _normalize_document(item, pdf_text=cached_pdf)
+                    if norm:
+                        collected.append(norm)
 
             try:
                 for item in _fetch_json(client, f"{base_url}/announcements?page=1&limit=20", headers):
@@ -230,6 +259,14 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
                 except Exception:
                     pass
 
+            try:
+                for item in _fetch_json(client, f"{base_url}/terms?page=1&limit=100", headers):
+                    norm = _normalize_term(item)
+                    if norm:
+                        collected.append(norm)
+            except Exception:
+                pass
+
         ttl = int(os.getenv("AKSHARA_DOCS_CACHE_TTL_SEC") or settings.AKSHARA_DOCS_CACHE_TTL_SEC)
         _CACHE["docs"] = collected
         _CACHE["expires_at"] = now + max(60, ttl)
@@ -247,7 +284,40 @@ def get_external_akshara_docs() -> list[dict[str, Any]]:
         return []
 
 
-def enrich_docs_with_pdfs(docs: list[dict[str, Any]], max_fetch: int = 3) -> None:
+def search_external_portal(query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Query the portal's /search endpoint so PDF-backed docs matching inside their body are surfaced."""
+    base_url, api_key = _get_credentials()
+    if not base_url or not api_key or not query.strip():
+        return []
+    try:
+        from urllib.parse import quote
+        q_enc = quote(query.strip()[:120])
+        with httpx.Client(timeout=4.0, follow_redirects=True) as client:
+            resp = client.get(f"{base_url}/search?q={q_enc}&limit={limit}", headers={"X-API-Key": api_key})
+            resp.raise_for_status()
+            payload = resp.json()
+            data = payload.get("data", payload) if isinstance(payload, dict) else payload
+            results: list[dict[str, Any]] = []
+            items: list[dict[str, Any]] = []
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, dict):
+                for key in ("documents", "results", "items"):
+                    if isinstance(data.get(key), list):
+                        items.extend(data[key])
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                slug = str(item.get("slug") or item.get("id") or "").strip()
+                norm = _normalize_document(item, pdf_text=_PDF_TEXT_CACHE.get(slug, ""))
+                if norm:
+                    results.append(norm)
+            return results
+    except Exception:
+        return []
+
+
+def enrich_docs_with_pdfs(docs: list[dict[str, Any]], max_fetch: int = 5) -> None:
     """On-demand PDF text extraction for top matching external documents (cached in memory)."""
     base_url, api_key = _get_credentials()
     if not base_url or not api_key:
