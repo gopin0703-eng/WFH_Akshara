@@ -435,21 +435,27 @@ def ingest_authenticity_summary(
     db.flush()
 
     presence_prompt = None
-    if result["classification"] in ("SUSPICIOUS", "IDLE") and not corroborated:
-        # Trigger presence check if sustained (2+ consecutive SUSPICIOUS or IDLE windows, ~2+ min)
-        target_cls = result["classification"]
-        recent_same = list(
+    if result["classification"] == "IDLE" and not corroborated:
+        # IDLE already requires stationary_duration_sec (default 180s) of zero input
+        presence_prompt = _maybe_trigger_presence_check(
+            db, user.id, active_session.id, cfg, "SUSTAINED_IDLE"
+        )
+    elif result["classification"] == "SUSPICIOUS" and not corroborated:
+        # Trigger presence check if sustained (2+ consecutive SUSPICIOUS windows)
+        recent_susp = list(
             db.scalars(
                 select(ActivityAuthenticityEvent)
-                .where(ActivityAuthenticityEvent.employee_id == user.id)
+                .where(
+                    ActivityAuthenticityEvent.employee_id == user.id,
+                    ActivityAuthenticityEvent.classification == "SUSPICIOUS",
+                )
                 .order_by(ActivityAuthenticityEvent.id.desc())
                 .limit(2)
             )
         )
-        if len(recent_same) >= 2 and all(e.classification == target_cls for e in recent_same):
-            reason = result["anomaly_category"] if target_cls == "SUSPICIOUS" else "SUSTAINED_IDLE"
+        if len(recent_susp) >= 2:
             presence_prompt = _maybe_trigger_presence_check(
-                db, user.id, active_session.id, cfg, reason
+                db, user.id, active_session.id, cfg, result["anomaly_category"]
             )
 
     db.commit()
