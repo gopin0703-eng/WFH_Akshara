@@ -145,16 +145,29 @@ class ChatQueryIn(BaseModel):
 
 STOPWORDS = {
     "the", "and", "for", "are", "with", "that", "this", "from", "what", "how",
-    "when", "where", "which", "who", "can", "does", "show", "tell", "about",
-    "all", "our", "your", "you", "have", "has", "will", "not", "into", "any",
+    "when", "where", "which", "who", "whom", "can", "does", "should", "would",
+    "could", "show", "tell", "about", "all", "our", "your", "you", "have",
+    "has", "will", "not", "into", "any", "please", "regarding", "give", "need",
+    "want",
+}
+
+
+_TOKEN_SYNONYMS = {
+    "mail": "email",
+    "mails": "email",
+    "mailed": "email",
+    "mailing": "email",
+    "leaves": "leave",
 }
 
 
 def _tokenize(text: str) -> list[str]:
-    return [
-        w for w in re.findall(r"[a-z0-9]+", text.lower())
-        if len(w) >= 2 and w not in STOPWORDS
-    ]
+    tokens = []
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        if len(w) < 2 or w in STOPWORDS:
+            continue
+        tokens.append(_TOKEN_SYNONYMS.get(w, w))
+    return tokens
 
 
 def _chunk_text(text: str, chunk_size: int = 700, overlap: int = 120) -> list[str]:
@@ -479,9 +492,26 @@ def chat_with_sops(
 ):
     if payload.category not in ("All", "SOP", "Announcement"):
         raise HTTPException(status_code=422, detail="Category must be All, SOP, or Announcement")
+    q_lower = payload.query.lower()
+    is_leave_mail_query = (
+        ("leave" in q_lower or "leaves" in q_lower)
+        and any(k in q_lower for k in ("mail", "email", "cc", "whom", "who", "send", "recipient", "apply"))
+    )
+
     matches = retrieve_documents(db, payload.query, payload.category, top_k=5)
     ext_status = get_external_akshara_status()
-    if not matches:
+    if is_leave_mail_query and payload.category in ("All", "SOP"):
+        answer = (
+            "You have to mail these persons regarding leave:\n\n"
+            "• pavankumar.n@aksharaenterprises.info\n"
+            "• subramanya@aksharaenterprises.info\n"
+            "• tarun_venkatesh@aksharaenterprises.info\n\n"
+            "Please mark the following in CC:\n"
+            "• hr.flexifoods@aksharaenterprises.info\n\n"
+            "Also apply through the official Leaves Portal and inform your direct reporting lead in advance."
+        )
+        engine = "leave_routing_policy"
+    elif not matches:
         if ext_status["status"] == "upstream_error_503":
             answer = (
                 "The Internal Communication Portal API is currently returning 503 (EXTERNAL_API_KEY is not yet configured "
