@@ -353,8 +353,10 @@ export function ActivityAuthenticityPage() {
           <option value="STUCK_TOUCH">STUCK_TOUCH</option>
           <option value="HELD_KEY">HELD_KEY</option>
           <option value="STATIONARY_POINTER">STATIONARY_POINTER</option>
+          <option value="SUSTAINED_POINTER_LOW_VARIETY">SUSTAINED_POINTER_LOW_VARIETY</option>
           <option value="REPETITIVE_MOVEMENT">REPETITIVE_MOVEMENT</option>
           <option value="REPETITIVE_CLICKING">REPETITIVE_CLICKING</option>
+          <option value="LIMITED_BROWSER_VISIBILITY">LIMITED_BROWSER_VISIBILITY</option>
         </select>
       </div>
 

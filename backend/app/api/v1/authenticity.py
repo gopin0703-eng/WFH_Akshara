@@ -640,7 +640,11 @@ def authenticity_dashboard(
     unver_emps = 0
     for eid, emp in emp_map.items():
         evs = by_emp.get(eid, [])
+        if anomaly_category and not evs:
+            continue
         latest = evs[0].classification if evs else "UNVERIFIED"
+        if classification and latest != classification:
+            continue
         if latest == "ACTIVE":
             active_emps += 1
         elif latest == "IDLE":
