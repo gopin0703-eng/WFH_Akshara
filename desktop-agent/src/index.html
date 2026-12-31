@@ -34,9 +34,9 @@
     <div id="loginCard" class="card">
       <h2>Employee Sign-In</h2>
       <div class="row">
-        <input id="apiBase" value="http://localhost:8001/api/v1" style="width: 240px;" />
-        <input id="email" value="employee@akshara.example" placeholder="Email" />
-        <input id="password" type="password" value="DemoOnly!2026" placeholder="Password" />
+        <input id="apiBase" value="https://wfh-akshara.vercel.app/api/v1" style="width: 260px;" />
+        <input id="email" value="" placeholder="Workbook Email" />
+        <input id="password" type="password" value="" placeholder="Password" />
         <button class="btn-primary" onclick="signIn()">Sign In</button>
       </div>
       <p id="loginErr" class="muted" style="color:#fda4af;"></p>
@@ -155,6 +155,39 @@
       } catch (e) {
         errEl.textContent = e.message;
       }
+    }
+
+    async function activateWithToken(incomingApiBase, incomingToken, incomingUser) {
+      const errEl = document.getElementById('loginErr');
+      errEl.textContent = '';
+      try {
+        if (incomingApiBase) {
+          document.getElementById('apiBase').value = incomingApiBase;
+        }
+        token = incomingToken;
+        user = incomingUser || (await api('/me'));
+        deviceInfo = await window.aksharaDesktop.getDeviceInfo();
+        await api('/devices/register', 'POST', deviceInfo);
+        const notice = await api('/privacy/notice');
+        document.getElementById('noticeBox').textContent = notice.notice.title + ': ' + notice.notice.content;
+        document.getElementById('empName').textContent = user.name;
+        document.getElementById('empDept').textContent = user.department;
+        document.getElementById('loginCard').style.display = 'none';
+        document.getElementById('agentCard').style.display = 'block';
+        await refreshState();
+        if (!tickHandle) {
+          tickHandle = setInterval(heartbeatTick, 15000);
+        }
+      } catch (e) {
+        errEl.textContent = 'Auto-sync failed: ' + e.message;
+      }
+    }
+
+    if (window.aksharaDesktop && typeof window.aksharaDesktop.onSyncSession === 'function') {
+      window.aksharaDesktop.onSyncSession(async (data) => {
+        if (!data || !data.token) return;
+        await activateWithToken(data.apiBase, data.token, data.user);
+      });
     }
 
     async function refreshState() {

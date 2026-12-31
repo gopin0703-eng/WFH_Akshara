@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld('aksharaDesktop', {
   enqueueEvent: (evt) => ipcRenderer.invoke('queue:enqueue', evt),
   flushQueue: (apiBase, token, deviceUid) => ipcRenderer.invoke('queue:flush', { apiBase, token, deviceUid }),
   setTrayStatus: (statusText) => ipcRenderer.send('tray:status', statusText),
+  onSyncSession: (cb) => ipcRenderer.on('agent:sync-session', (_e, data) => cb(data)),
 });

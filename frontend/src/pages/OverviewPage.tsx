@@ -31,6 +31,61 @@ export function OverviewPage({
   const { user, notify } = useAuth();
   const [busy, setBusy] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [agentConnected, setAgentConnected] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!['EMPLOYEE', 'MANAGER'].includes(user?.role || '')) return;
+    let cancelled = false;
+    async function probeAgent() {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 1200);
+        const resp = await fetch('http://127.0.0.1:47821/health', { signal: ctrl.signal });
+        clearTimeout(t);
+        if (!cancelled) setAgentConnected(resp.ok);
+      } catch {
+        if (!cancelled) setAgentConnected(false);
+      }
+    }
+    probeAgent();
+    const timer = setInterval(probeAgent, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [user?.role]);
+
+  async function syncDesktopAgent(action: 'start' | 'break' | 'resume' | 'end') {
+    const token = localStorage.getItem('akshara_token');
+    if (!token) return;
+    const rawBase = apiClient.defaults.baseURL || '/api/v1';
+    const apiBase = rawBase.startsWith('http') ? rawBase : `${window.location.origin}${rawBase}`;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1500);
+      const resp = await fetch('http://127.0.0.1:47821/sync-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, apiBase, token, user }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (resp.ok) {
+        setAgentConnected(true);
+        return;
+      }
+    } catch {
+      // Agent not listening yet; try custom protocol launch on session start
+    }
+    if (action === 'start') {
+      const link = document.createElement('a');
+      link.href = `akshara-agent://start?api=${encodeURIComponent(apiBase)}&token=${encodeURIComponent(token)}`;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  }
 
   useEffect(() => {
     if (!dash || dash.status === 'stopped') {
@@ -52,6 +107,7 @@ export function OverviewPage({
     setBusy(true);
     try {
       await apiClient.post(`/sessions/${action}`);
+      void syncDesktopAgent(action);
       notify(`Work session action '${action}' recorded`, 'success');
       await onRefresh();
     } catch (err) {
@@ -133,6 +189,12 @@ export function OverviewPage({
                   Transparent Session Boundary
                 </p>
                 <p>Activity collection runs only while started and stops automatically at shift completion.</p>
+                <p className="mt-1 text-[11px]">
+                  Desktop Agent:{' '}
+                  <span className={agentConnected ? 'font-semibold text-emerald-700' : 'font-medium text-amber-700'}>
+                    {agentConnected ? 'Connected (Auto-sync active)' : 'Not detected on this PC (auto-launches on Start Work if installed)'}
+                  </span>
+                </p>
               </div>
             </div>
 

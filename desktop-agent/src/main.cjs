@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, powerMonitor, screen, Tray, Menu, nativeImage } = require('electron');
+const http = require('http');
 const path = require('path');
 const os = require('os');
 const { OfflineEventQueue } = require('./offlineQueue.cjs');
@@ -6,6 +7,53 @@ const { OfflineEventQueue } = require('./offlineQueue.cjs');
 let mainWindow = null;
 let tray = null;
 let queue = null;
+let companionServer = null;
+let pendingSyncPayload = null;
+
+const COMPANION_PORT = 47821;
+
+function dispatchSyncPayload(payload) {
+  if (!payload) return;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send('agent:sync-session', payload);
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+  } else {
+    pendingSyncPayload = payload;
+  }
+}
+
+function parseProtocolArgs(argv) {
+  const rawUrl = (argv || []).find((arg) => typeof arg === 'string' && arg.startsWith('akshara-agent://'));
+  if (!rawUrl) return null;
+  try {
+    const u = new URL(rawUrl);
+    const action = u.hostname || u.pathname.replace(/^\/+/, '') || 'start';
+    const apiBase = u.searchParams.get('api') || '';
+    const token = u.searchParams.get('token') || '';
+    if (!token) return null;
+    return { action, apiBase, token };
+  } catch {
+    return null;
+  }
+}
+
+if (process.env.AKSHARA_HEADLESS_SMOKE !== '1') {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', (_event, argv) => {
+      const parsed = parseProtocolArgs(argv);
+      if (parsed) dispatchSyncPayload(parsed);
+      else if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -22,6 +70,71 @@ function createWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingSyncPayload) {
+      const payload = pendingSyncPayload;
+      pendingSyncPayload = null;
+      mainWindow.webContents.send('agent:sync-session', payload);
+    }
+  });
+}
+
+function startCompanionBridge() {
+  if (companionServer) return;
+  const allowedOrigin = (origin) => {
+    if (!origin) return '';
+    if (origin === 'https://wfh-akshara.vercel.app') return origin;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
+    return '';
+  };
+  companionServer = http.createServer((req, res) => {
+    const origin = allowedOrigin(req.headers.origin);
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, agent: 'akshara-desktop', version: '1.0.0' }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/sync-session') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 65536) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          const data = JSON.parse(body || '{}');
+          if (!data.token) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Missing token' }));
+            return;
+          }
+          dispatchSyncPayload(data);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, synced: data.action || 'start' }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+  });
+  companionServer.on('error', () => {
+    // Port already bound by another instance; ignore gracefully
+  });
+  companionServer.listen(COMPANION_PORT, '127.0.0.1');
 }
 
 function setupTray() {
@@ -183,8 +296,34 @@ app.whenReady().then(() => {
     return;
   }
 
+  try {
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient('akshara-agent', process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setAsDefaultProtocolClient('akshara-agent');
+    }
+  } catch {
+    // Protocol registration optional on restricted environments
+  }
+
+  const initialProtocol = parseProtocolArgs(process.argv);
+  if (initialProtocol) {
+    pendingSyncPayload = initialProtocol;
+  }
+
+  startCompanionBridge();
   setupTray();
   createWindow();
+});
+
+app.on('will-quit', () => {
+  if (companionServer) {
+    try {
+      companionServer.close();
+    } catch {
+      // ignore close errors
+    }
+  }
 });
 
 app.on('window-all-closed', () => {
