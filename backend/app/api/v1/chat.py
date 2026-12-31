@@ -545,6 +545,11 @@ def chat_with_sops(
         ("leave" in q_lower or "leaves" in q_lower)
         and any(k in q_lower for k in ("mail", "email", "cc", "whom", "who", "send", "recipient", "apply"))
     )
+    is_recent_docs_query = (
+        any(k in q_lower for k in ("recent", "recently", "latest", "newest", "updated"))
+        and any(k in q_lower for k in ("document", "documents", "doc", "docs", "policy", "policies", "sop", "sops", "handbook", "circular", "guideline", "guidelines", "manual", "file", "files"))
+        and "announcement" not in q_lower
+    )
 
     matches = retrieve_documents(db, payload.query, payload.category, top_k=5)
     ext_status = get_external_akshara_status()
@@ -559,6 +564,23 @@ def chat_with_sops(
             "Also apply through the official Leaves Portal and inform your direct reporting lead in advance."
         )
         engine = "leave_routing_policy"
+    elif is_recent_docs_query:
+        all_docs = _build_corpus(db, payload.category)
+        uploaded_docs = [d for d in all_docs if d.get("has_pdf") or d.get("external_slug")]
+        recent_list = uploaded_docs or all_docs
+        recent_list.sort(key=lambda d: str(d.get("updatedAt") or d.get("publishedAt") or ""), reverse=True)
+        top_recent = recent_list[:8]
+        if top_recent:
+            lines = "\n".join(
+                f"• {d['title']} (Updated: {str(d.get('updatedAt') or d.get('publishedAt') or '')[:10]})"
+                for d in top_recent
+            )
+            answer = f"Here are the most recently updated documents in the Internal Communication Portal:\n\n{lines}"
+            matches = top_recent
+            engine = "recent_documents_by_date"
+        else:
+            answer = "I couldn't find any uploaded documents in the Internal Communication Portal."
+            engine = "rag_unavailable"
     elif not matches:
         if ext_status["status"] == "upstream_error_503":
             answer = (

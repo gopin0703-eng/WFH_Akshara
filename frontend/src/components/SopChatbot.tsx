@@ -1,11 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, X, Send } from 'lucide-react';
+import { MessageSquare, X, Send, FileText, ExternalLink, Megaphone } from 'lucide-react';
 import { apiClient, extractErrorMessage } from '../services/api';
 
 interface ChatMessage {
   id: number;
   role: 'user' | 'assistant';
   text: string;
+}
+
+interface PortalItem {
+  id: number;
+  title: string;
+  category: string;
+  content: string;
+  tags: string[];
+  external_slug?: string;
+  has_pdf?: boolean;
+  publishedAt: string;
+  updatedAt: string;
 }
 
 const QUICK_PROMPTS = [
@@ -20,6 +32,11 @@ export function SopChatbot() {
   const [category, setCategory] = useState<'All' | 'SOP' | 'Announcement'>('All');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [portalDocs, setPortalDocs] = useState<PortalItem[]>([]);
+  const [portalAnnouncements, setPortalAnnouncements] = useState<PortalItem[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [openingSlug, setOpeningSlug] = useState<string | null>(null);
+  const [libraryError, setLibraryError] = useState('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -30,14 +47,60 @@ export function SopChatbot() {
   ]);
 
   useEffect(() => {
-    if (open) {
+    if (open && category === 'All') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, busy, open]);
+  }, [messages, busy, open, category]);
+
+  useEffect(() => {
+    if (!open || category === 'All') return;
+    let cancelled = false;
+    async function loadLibrary() {
+      setLoadingLibrary(true);
+      setLibraryError('');
+      try {
+        const { data } = await apiClient.get<PortalItem[]>('/sop-announcements', {
+          params: { category },
+        });
+        if (cancelled) return;
+        if (category === 'SOP') {
+          setPortalDocs(data.filter((d) => d.has_pdf || d.external_slug));
+        } else {
+          setPortalAnnouncements(data);
+        }
+      } catch (err) {
+        if (!cancelled) setLibraryError(extractErrorMessage(err));
+      } finally {
+        if (!cancelled) setLoadingLibrary(false);
+      }
+    }
+    loadLibrary();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, category]);
+
+  async function openDocumentPdf(doc: PortalItem) {
+    if (!doc.external_slug || openingSlug) return;
+    setOpeningSlug(doc.external_slug);
+    setLibraryError('');
+    try {
+      const resp = await apiClient.get(`/sop-announcements/external-file/${encodeURIComponent(doc.external_slug)}`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(new Blob([resp.data], { type: 'application/pdf' }));
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      setLibraryError(`Unable to open PDF: ${extractErrorMessage(err)}`);
+    } finally {
+      setOpeningSlug(null);
+    }
+  }
 
   async function askQuestion(queryText: string) {
     const q = queryText.trim();
     if (!q || busy) return;
+    setCategory('All');
     setMessages((prev) => [...prev, { id: Date.now(), role: 'user', text: q }]);
     setInput('');
     setBusy(true);
@@ -117,8 +180,8 @@ export function SopChatbot() {
             ))}
           </div>
 
-          {/* Quick Prompt Chips (only before first question so chat has full height) */}
-          {showQuickPrompts && (
+          {/* Quick Prompt Chips (only in All/Chat view before first question) */}
+          {category === 'All' && showQuickPrompts && (
             <div className="flex flex-wrap gap-1.5 border-b border-slate-100 px-3 py-2">
               {QUICK_PROMPTS.map((qp) => (
                 <button
@@ -132,24 +195,96 @@ export function SopChatbot() {
             </div>
           )}
 
-          {/* Message Thread */}
-          <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
-            {messages.map((m) => (
-              <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                <div
-                  className={`max-w-[90%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 leading-relaxed ${
-                    m.role === 'user'
-                      ? 'rounded-br-sm bg-blue-700 text-white'
-                      : 'rounded-bl-sm border border-slate-200 bg-slate-50 text-slate-800'
-                  }`}
-                >
-                  {m.text}
-                </div>
+          {/* Main Content: Chat Thread OR SOPs & Policies PDF Links OR Stacked Announcements */}
+          {category === 'SOP' ? (
+            <div className="flex-1 space-y-2 overflow-y-auto p-3 text-xs">
+              <div className="flex items-center justify-between pb-1">
+                <span className="font-semibold text-slate-700">Portal Documents ({portalDocs.length})</span>
+                <span className="text-[10px] text-slate-400">Click to open PDF</span>
               </div>
-            ))}
-            {busy && <p className="text-xs italic text-slate-400">Reading company policies & SOPs...</p>}
-            <div ref={messagesEndRef} />
-          </div>
+              {libraryError && <p className="rounded bg-rose-50 p-2 text-[11px] text-rose-700">{libraryError}</p>}
+              {loadingLibrary ? (
+                <p className="py-4 text-center italic text-slate-400">Loading documents from portal...</p>
+              ) : portalDocs.length === 0 ? (
+                <p className="py-4 text-center text-slate-400">No uploaded documents found in the portal.</p>
+              ) : (
+                portalDocs.map((doc) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => openDocumentPdf(doc)}
+                    disabled={openingSlug === doc.external_slug}
+                    className="flex w-full items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-left transition hover:border-blue-300 hover:bg-blue-50/60 disabled:opacity-60"
+                  >
+                    <div className="flex items-start gap-2">
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+                      <div>
+                        <p className="font-semibold text-slate-800">{doc.title}</p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          Updated: {(doc.updatedAt || doc.publishedAt || '').slice(0, 10)}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 text-[10px] font-medium text-blue-700 border border-blue-200">
+                      {openingSlug === doc.external_slug ? 'Opening...' : 'PDF'}
+                      <ExternalLink className="h-3 w-3" />
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : category === 'Announcement' ? (
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-3 text-xs">
+              <div className="flex items-center justify-between pb-1">
+                <span className="font-semibold text-slate-700">Latest Announcements ({portalAnnouncements.length})</span>
+                <span className="text-[10px] text-slate-400">Newest first</span>
+              </div>
+              {libraryError && <p className="rounded bg-rose-50 p-2 text-[11px] text-rose-700">{libraryError}</p>}
+              {loadingLibrary ? (
+                <p className="py-4 text-center italic text-slate-400">Loading announcements from portal...</p>
+              ) : portalAnnouncements.length === 0 ? (
+                <p className="py-4 text-center text-slate-400">No announcements published yet.</p>
+              ) : (
+                portalAnnouncements.map((ann) => (
+                  <div
+                    key={ann.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left"
+                  >
+                    <div className="flex items-start gap-2">
+                      <Megaphone className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-slate-900">{ann.title}</p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {(ann.updatedAt || ann.publishedAt || '').slice(0, 10)}
+                        </p>
+                        <p className="mt-1.5 whitespace-pre-line leading-relaxed text-slate-700">
+                          {ann.content}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+              {messages.map((m) => (
+                <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+                  <div
+                    className={`max-w-[90%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 leading-relaxed ${
+                      m.role === 'user'
+                        ? 'rounded-br-sm bg-blue-700 text-white'
+                        : 'rounded-bl-sm border border-slate-200 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+              {busy && <p className="text-xs italic text-slate-400">Reading company policies & SOPs...</p>}
+              <div ref={messagesEndRef} />
+            </div>
+          )}
 
           {/* Input Bar */}
           <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-slate-200 p-2.5">
