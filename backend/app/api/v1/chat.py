@@ -149,7 +149,11 @@ STOPWORDS = {
     "when", "where", "which", "who", "whom", "can", "does", "should", "would",
     "could", "show", "tell", "about", "all", "our", "your", "you", "have",
     "has", "will", "not", "into", "any", "please", "regarding", "give", "need",
-    "want",
+    "want", "is", "am", "be", "do", "did", "was", "were", "been", "had",
+    "in", "on", "at", "to", "of", "it", "as", "by", "or", "an", "if", "my",
+    "we", "me", "us", "so", "up", "no", "go", "he", "she", "they", "them",
+    "their", "there", "here", "than", "then", "also", "just", "only", "very",
+    "more", "most", "some", "such", "even", "get", "got", "use", "used",
 }
 
 
@@ -333,13 +337,15 @@ def retrieve_documents(db: Session, query: str, category: str = "All", top_k: in
                 d["rag_chunks_searched"] = total_chunks + extra_chunks
         if tokens and not wants_latest:
             for d in top_docs:
-                body_hits = sum(1 for tok in tokens if tok in str(d.get("matched_excerpt") or d.get("content") or "").lower())
-                title_hits = sum(2 for tok in tokens if tok in str(d.get("title") or "").lower())
+                excerpt_words = set(_tokenize(str(d.get("matched_excerpt") or d.get("content") or "")))
+                title_words = set(_tokenize(str(d.get("title") or "")))
+                body_hits = sum(1 for tok in tokens if tok in excerpt_words)
+                title_hits = sum(2 for tok in tokens if tok in title_words)
                 d["_bm25_score"] = max(float(d.get("_bm25_score") or 0.0), float(body_hits + title_hits))
             top_docs.sort(
                 key=lambda d: (
-                    sum(2 for tok in tokens if tok in str(d.get("title") or "").lower())
-                    + sum(1 for tok in tokens if tok in str(d.get("matched_excerpt") or d.get("content") or "").lower())
+                    sum(2 for tok in tokens if tok in set(_tokenize(str(d.get("title") or ""))))
+                    + sum(1 for tok in tokens if tok in set(_tokenize(str(d.get("matched_excerpt") or d.get("content") or ""))))
                 ),
                 reverse=True,
             )
