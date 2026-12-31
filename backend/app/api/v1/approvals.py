@@ -13,13 +13,11 @@ from ...core.database import get_db, now_iso
 from ...models.entities import (
     ApprovalDecision,
     ApprovalRequest,
-    DailyReport,
     DemoRecord,
     Employee,
     Notification,
 )
 from ...productivity.engine import CATEGORIES, calculate_employee_day
-from ...scheduler.jobs import generate_individual_report
 from ...security.audit import record_audit
 from ...security.rbac import assert_employee_in_scope, get_current_user, require_roles, visible_employee_ids
 
@@ -186,22 +184,6 @@ def decide_approval(
     emp = db.get(Employee, req.employee_id)
     if payload.approved and emp:
         calculate_employee_day(db, emp, req.target_date, persist=True)
-        existing_report = db.scalar(
-            select(DailyReport).where(
-                DailyReport.employee_id == emp.id,
-                DailyReport.report_date == req.target_date,
-                DailyReport.report_type == "INDIVIDUAL_PDF",
-            )
-        )
-        if existing_report:
-            generate_individual_report(
-                db,
-                emp,
-                req.target_date,
-                trigger_source="approval_recalculation",
-                actor_id=user.id,
-                force_regenerate=True,
-            )
 
     db.add(
         Notification(
