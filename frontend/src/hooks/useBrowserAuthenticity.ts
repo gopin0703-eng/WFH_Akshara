@@ -54,6 +54,22 @@ export function useBrowserAuthenticity(isSessionActive: boolean, isEmployee: boo
   useEffect(() => {
     if (!enabled || !isSessionActive || !isEmployee) return;
 
+    let cancelled = false;
+    async function checkPendingPresence() {
+      try {
+        const { data } = await apiClient.get('/authenticity/my');
+        if (cancelled) return;
+        const pending = (data?.presence_checks || []).find((p: PresenceCheckPrompt) => p.status === 'PENDING');
+        if (pending) {
+          setPendingCheck((prev) => (prev?.id === pending.id ? prev : pending));
+        }
+      } catch {
+        // ignore polling errors
+      }
+    }
+    void checkPendingPresence();
+    const presencePoll = window.setInterval(checkPendingPresence, 10000);
+
     const c = countsRef.current;
     c.windowStart = new Date().toISOString();
     c.stationarySinceMs = Date.now();
@@ -181,6 +197,8 @@ export function useBrowserAuthenticity(isSessionActive: boolean, isEmployee: boo
     }, 60000);
 
     return () => {
+      cancelled = true;
+      window.clearInterval(presencePoll);
       window.clearInterval(timer);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);
