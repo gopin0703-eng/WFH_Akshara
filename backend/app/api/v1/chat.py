@@ -502,7 +502,7 @@ def chat_with_sops(
     ext_status = get_external_akshara_status()
     if is_leave_mail_query and payload.category in ("All", "SOP"):
         answer = (
-            "You have to mail these persons regarding leave:\n\n"
+            "Please send an email to the following individuals regarding your leave request:\n\n"
             "• pavankumar.n@aksharaenterprises.info\n"
             "• subramanya@aksharaenterprises.info\n"
             "• tarun_venkatesh@aksharaenterprises.info\n\n"
