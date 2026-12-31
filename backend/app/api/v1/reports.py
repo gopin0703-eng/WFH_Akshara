@@ -16,7 +16,7 @@ from ...models.entities import DailyReport, Employee, ReportVersion
 from ...productivity.engine import calculate_employee_day
 from ...reporting.excel_generator import build_consolidated_xlsx
 from ...reporting.pdf_generator import build_consolidated_pdf
-from ...scheduler.jobs import generate_individual_report, run_daily_report_cycle
+from ...scheduler.jobs import generate_individual_report, render_individual_pdf_bytes, run_daily_report_cycle
 from ...security.rbac import assert_employee_in_scope, get_current_user, require_roles, visible_employees
 
 router = APIRouter(tags=["Reports"])
@@ -104,11 +104,12 @@ def download_individual_daily_pdf(
             DailyReport.report_type == "INDIVIDUAL_PDF",
         )
     )
-    if not rep or not rep.file_path or not Path(rep.file_path).exists():
-        rep = generate_individual_report(db, emp, target_day, trigger_source="on_demand", actor_id=user.id)
+    if rep and rep.file_path and Path(rep.file_path).exists():
+        content = Path(rep.file_path).read_bytes()
+    else:
+        content, _ = render_individual_pdf_bytes(db, emp, target_day)
         db.commit()
 
-    content = Path(rep.file_path).read_bytes()
     return Response(
         content,
         media_type="application/pdf",

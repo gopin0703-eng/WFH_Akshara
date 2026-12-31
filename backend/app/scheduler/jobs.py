@@ -72,25 +72,8 @@ def close_expired_sessions_for_employee(db: Session, emp: Employee, force_close:
     return True
 
 
-def generate_individual_report(
-    db: Session,
-    emp: Employee,
-    report_date: str,
-    trigger_source: str = "scheduler",
-    actor_id: int | None = None,
-    force_regenerate: bool = False,
-) -> DailyReport:
-    """Generate (or regenerate) an individual daily PDF report idempotently."""
-    existing = db.scalar(
-        select(DailyReport).where(
-            DailyReport.employee_id == emp.id,
-            DailyReport.report_date == report_date,
-            DailyReport.report_type == "INDIVIDUAL_PDF",
-        )
-    )
-    if existing and not force_regenerate:
-        return existing
-
+def render_individual_pdf_bytes(db: Session, emp: Employee, report_date: str) -> tuple[bytes, dict]:
+    """Compute daily analytics and render an employee's individual PDF report in memory."""
     data = calculate_employee_day(db, emp, report_date, persist=True)
     mgr = db.get(Employee, emp.manager_id) if emp.manager_id else None
     mgr_name = mgr.name if mgr else "Unassigned"
@@ -141,9 +124,36 @@ def generate_individual_report(
         approved_corrections=approved_corrections,
         remarks=remarks,
     )
+    return pdf_bytes, data
 
-    out_dir = settings.REPORTS_DIR / report_date
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+def generate_individual_report(
+    db: Session,
+    emp: Employee,
+    report_date: str,
+    trigger_source: str = "scheduler",
+    actor_id: int | None = None,
+    force_regenerate: bool = False,
+) -> DailyReport:
+    """Generate (or regenerate) an individual daily PDF report idempotently."""
+    existing = db.scalar(
+        select(DailyReport).where(
+            DailyReport.employee_id == emp.id,
+            DailyReport.report_date == report_date,
+            DailyReport.report_type == "INDIVIDUAL_PDF",
+        )
+    )
+    if existing and not force_regenerate:
+        return existing
+
+    pdf_bytes, data = render_individual_pdf_bytes(db, emp, report_date)
+
+    try:
+        out_dir = settings.REPORTS_DIR / report_date
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        out_dir = Path("/tmp/generated_reports") / report_date
+        out_dir.mkdir(parents=True, exist_ok=True)
     ts = now_iso()
 
     if existing:

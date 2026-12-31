@@ -35,6 +35,14 @@ export function ReportsAnalyticsPage({
     loadReports();
   }, [day]);
 
+  async function handleDownload(path: string, filename: string) {
+    try {
+      await downloadFile(path, filename);
+    } catch (err) {
+      notify(extractErrorMessage(err), 'error');
+    }
+  }
+
   async function triggerDaily() {
     setBusy(true);
     try {
@@ -77,13 +85,13 @@ export function ReportsAnalyticsPage({
               </button>
             )}
             <button
-              onClick={() => downloadFile(`/reports/pdf?day=${day}`, `akshara-report-${day}.pdf`)}
+              onClick={() => void handleDownload(`/reports/pdf?day=${day}`, `akshara-report-${day}.pdf`)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
             >
               <Download className="h-4 w-4" /> Consolidated PDF
             </button>
             <button
-              onClick={() => downloadFile(`/reports/xlsx?day=${day}`, `akshara-report-${day}.xlsx`)}
+              onClick={() => void handleDownload(`/reports/xlsx?day=${day}`, `akshara-report-${day}.xlsx`)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
             >
               <Download className="h-4 w-4" /> Excel (.xlsx)
@@ -128,7 +136,7 @@ export function ReportsAnalyticsPage({
                     <Badge tone="amber">Unverified: {fmtHours(r.unverified_seconds)}</Badge>
                     <Badge tone="blue">Score: {r.contribution_score ?? 'N/A'}</Badge>
                     <button
-                      onClick={() => downloadFile(`/reports/daily/${r.employee_id}?day=${day}`, `akshara-daily-${r.employee_id}-${day}.pdf`)}
+                      onClick={() => void handleDownload(`/reports/daily/${r.employee_id}?day=${day}`, `akshara-daily-${r.employee_id}-${day}.pdf`)}
                       className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-50"
                     >
                       PDF
