@@ -92,15 +92,19 @@
     let mmCount = 0;
     let mcCount = 0;
     let scCount = 0;
+    let kbAuth = 0;
+    let mcAuth = 0;
+    let scAuth = 0;
+    let authTickCount = 0;
     let lastInteractionIso = null;
     let lastMoveSampleMs = 0;
 
     function recordInteraction(kind) {
       if (sessionStatus !== 'working') return;
       const nowMs = Date.now();
-      if (kind === 'kb') kbCount += 1;
-      else if (kind === 'mc') mcCount += 1;
-      else if (kind === 'sc') scCount += 1;
+      if (kind === 'kb') { kbCount += 1; kbAuth += 1; }
+      else if (kind === 'mc') { mcCount += 1; mcAuth += 1; }
+      else if (kind === 'sc') { scCount += 1; scAuth += 1; }
       else if (kind === 'mm') {
         if (nowMs - lastMoveSampleMs < 250) return;
         lastMoveSampleMs = nowMs;
@@ -245,6 +249,39 @@
         document.getElementById('mmCount').textContent = '0';
         document.getElementById('mcCount').textContent = '0';
         document.getElementById('scCount').textContent = '0';
+
+        // Submit 60-second Activity Authenticity summary every 4th 15s tick
+        authTickCount += 1;
+        if (authTickCount >= 4 && typeof window.aksharaDesktop.getAuthenticitySample === 'function') {
+          authTickCount = 0;
+          try {
+            const sample = await window.aksharaDesktop.getAuthenticitySample();
+            const wEnd = new Date();
+            const wStart = new Date(wEnd.getTime() - 60000);
+            const stationarySec = Math.max(Number(sample.stationary_pointer_seconds || 0), Number(idle || 0));
+            await window.aksharaDesktop.submitAuthenticitySummary(apiBase(), token, {
+              event_uid: 'elec-' + crypto.randomUUID(),
+              device_uid: deviceInfo.device_uid,
+              window_start: wStart.toISOString(),
+              window_end: wEnd.toISOString(),
+              source_mode: 'electron',
+              capability_status: sample.capability_status || 'AVAILABLE',
+              telemetry_complete: Boolean(sample.telemetry_complete),
+              mouse_move_count: Number(sample.mouse_move_count || 0),
+              mouse_click_count: mcAuth,
+              scroll_count: scAuth,
+              keyboard_count: kbAuth,
+              window_switch_count: 0,
+              stationary_pointer_seconds: stationarySec,
+              repetitive_mouse_movement: Boolean(sample.repetitive_mouse_movement),
+              repeated_pointer_positions: Boolean(sample.repeated_pointer_positions),
+            });
+          } catch {
+            // Queued offline by preload/main if network fails
+          } finally {
+            kbAuth = 0; mcAuth = 0; scAuth = 0;
+          }
+        }
       }
       try {
         await window.aksharaDesktop.flushQueue(apiBase(), token, deviceInfo.device_uid);

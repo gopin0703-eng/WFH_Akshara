@@ -117,12 +117,12 @@ export function ActivityAuthenticityPage() {
 
   const isAuthorized = Boolean(user && (user.role === 'ADMIN' || user.role === 'MANAGEMENT'));
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (silent = false) => {
     if (!isAuthorized) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const params = new URLSearchParams();
       if (startDate) params.set('start_date', startDate);
@@ -143,15 +143,20 @@ export function ActivityAuthenticityPage() {
       setDisputes(dashRes.data.disputes || []);
       setCfg(cfgRes.data);
     } catch (err) {
-      notify(extractErrorMessage(err), 'error');
+      if (!silent) notify(extractErrorMessage(err), 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [isAuthorized, startDate, endDate, deptFilter, statusFilter, anomalyFilter]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadAll(false);
+    if (!isAuthorized) return;
+    const poll = setInterval(() => {
+      void loadAll(true);
+    }, 10000);
+    return () => clearInterval(poll);
+  }, [loadAll, isAuthorized]);
 
   if (!user || (user.role !== 'ADMIN' && user.role !== 'MANAGEMENT')) {
     return (
